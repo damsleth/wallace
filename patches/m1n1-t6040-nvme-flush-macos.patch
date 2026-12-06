@@ -1,0 +1,58 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] nvme: 5023 diagnostic macOS-exact Flush (NVME_FLUSH_MACOS)
+
+Build-time option for Wallace 5023. With NVME_FLUSH_MACOS defined, a Flush
+carries TCB dma_flags 0x20 and SQE CDW0 bit 13, as macOS builds it
+and every other command keeps
+dma_flags 3. Default Flush TCB dma_flags is 0 (Aurora);
+P_NVME_FLUSH nsid bit 30 selects 0x20 (macOS kext-side, speculative), bit 31
+CDW10 = 1 (barrier Flush). Unset by default; no change to normal builds.
+Issue: p.nvme_flush(1), then p.nvme_flush(0x40000001), barrier only after a success.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+--- a/src/nvme.c	2026-11-02 13:26:33.738666588 +0000
++++ b/src/nvme.c	2026-11-02 15:25:16.366979510 +0000
+@@ -212,6 +212,10 @@
+     return FIELD_GET(NVME_CSTS_SHST, read32(nvme_base + NVME_CSTS)) == NVME_CSTS_SHST_DONE;
+ }
+ 
++#ifdef NVME_FLUSH_MACOS
++static u8 nvme_flush_tcb_flags;
++#endif
++
+ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u64 *result)
+ {
+     bool found = false;
+@@ -238,6 +242,18 @@
+     memset(tcb, 0, sizeof(*tcb));
+     tcb->opcode = queue_cmd->opcode;
+     tcb->dma_flags = 3; // always allow read+write to the PRP pages
++#ifdef NVME_FLUSH_MACOS
++    /*
++     * Wallace 5023. Default: dma_flags 0 for Flush (Aurora).
++     * nvme_flush() can select 0x20, the macOS kext-side
++     * encoding, as a speculative second try.
++     */
++    if (queue_cmd->opcode == NVME_CMD_FLUSH) {
++        if (nvme_flush_tcb_flags & 0x20)
++            queue_cmd->flags |= 0x20;
++        tcb->dma_flags = nvme_flush_tcb_flags;
++    }
++#endif
+     tcb->slot_id = tag;
+     tcb->len = queue_cmd->cdw12;
+     tcb->prp1 = queue_cmd->prp1;
+@@ -608,6 +624,12 @@
+     memset(&cmd, 0, sizeof(cmd));
+     cmd.opcode = NVME_CMD_FLUSH;
+     cmd.nsid = nsid;
++#ifdef NVME_FLUSH_MACOS
++    /* Diagnostic: nsid bit 31 = barrier Flush (CDW10 = 1), bit 30 = TCB dma_flags 0x20 instead of 0. */
++    cmd.cdw10 = nsid >> 31;
++    nvme_flush_tcb_flags = (nsid & BIT(30)) ? 0x20 : 0;
++    cmd.nsid = nsid & 0x3fffffff;
++#endif
+ 
+     return nvme_exec_command(&ioq, &cmd, NULL);
+ }

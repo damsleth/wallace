@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sat, 7 Nov 2026 16:30:00 +0100
+Subject: [PATCH] soc: apple: rtkit: acknowledge oslog flush requests (opt-in)
+
+RTKit oslog type 2 is a flush request from an oslog coalescer. The
+coalescer id is in bits 63:60, and the cursor is in the low 32 bits.
+This kernel logs it as "Unknown oslog message" and never replies. The
+Arch daily showed "200000000003142" from the MTP at 162.9 s.
+
+An acknowledgement is sent only when a coalescer exists for the id.
+
+Do the same here, within limits:
+- Ack only for clients that opt in with
+  apple_rtkit_set_oslog_flush_ack(). Only dockchannel-hid (the MTP) opts
+  in for now. The SMC sends no type 2 in the capture, and SMC is
+  deny-by-default.
+- Ack only while an oslog buffer is handed out (oslog_buffer.size,
+  which a failed request and teardown both clear). This works with the
+  5036 option D carve-out, which also sets it.
+- The switch is on bits 63:56, so a flush from a nonzero coalescer id
+  still goes to the "Unknown" warning and gets no ack. Types 3-5 are
+  unchanged.
+- A failed send is reported with dev_err_ratelimited.
+
+Same idea as Aurora 1369d18b4e. That patch needs inherited-session state
+our tree lacks, so this is written fresh against the Wallace 2g tree.
+Wallace kbuild flag T6040_RTKIT_OSLOG_FLUSH_ACK=1.
+
+Prediction: periodic type-2 flushes from the MTP, each logged as "oslog
+flush ... acknowledged" with dyndbg on rtkit.c. The cursors tell offset
+from counter. If they grow past 0x5ff8 the cursor is a counter (Aurora's
+reading); if they wrap below it, a ring offset.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff -ruN a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
+--- a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c	2026-11-07 15:14:23.640086996 +0000
++++ b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c	2026-11-07 15:14:23.647086989 +0000
+@@ -1219,6 +1219,9 @@
+ 	if (IS_ERR(dchid->rtk))
+ 		return dev_err_probe(dev, PTR_ERR(dchid->rtk), "failed to init RTKit\n");
+ 
++	/* The MTP sends oslog flushes; ack them as macOS does (5036 follow-on) */
++	apple_rtkit_set_oslog_flush_ack(dchid->rtk, true);
++
+ 	writel_relaxed(APPLE_ASC_CPU_CONTROL_RUN,
+ 		       dchid->asc_base + APPLE_ASC_CPU_CONTROL);
+ 
+diff -ruN a/drivers/soc/apple/rtkit-internal.h b/drivers/soc/apple/rtkit-internal.h
+--- a/drivers/soc/apple/rtkit-internal.h	2026-11-07 15:14:23.636087000 +0000
++++ b/drivers/soc/apple/rtkit-internal.h	2026-11-07 15:14:23.646086990 +0000
+@@ -39,6 +39,7 @@
+ 	unsigned int iop_power_state;
+ 	unsigned int ap_power_state;
+ 	bool crashed;
++	bool oslog_flush_ack;
+ 
+ 	DECLARE_BITMAP(endpoints, APPLE_RTKIT_MAX_ENDPOINTS);
+ 
+diff -ruN a/drivers/soc/apple/rtkit.c b/drivers/soc/apple/rtkit.c
+--- a/drivers/soc/apple/rtkit.c	2026-11-07 15:14:23.634087002 +0000
++++ b/drivers/soc/apple/rtkit.c	2026-11-07 15:14:23.646086990 +0000
+@@ -69,6 +69,7 @@
+ 
+ #define APPLE_RTKIT_OSLOG_TYPE GENMASK_ULL(63, 56)
+ #define APPLE_RTKIT_OSLOG_BUFFER_REQUEST 1
++#define APPLE_RTKIT_OSLOG_FLUSH 2
+ #define APPLE_RTKIT_OSLOG_SIZE GENMASK_ULL(55, 36)
+ #define APPLE_RTKIT_OSLOG_IOVA GENMASK_ULL(35, 0)
+ 
+@@ -513,12 +514,41 @@
+ static void apple_rtkit_oslog_rx(struct apple_rtkit *rtk, u64 msg)
+ {
+ 	u8 type = FIELD_GET(APPLE_RTKIT_OSLOG_TYPE, msg);
++	int err;
+ 
+ 	switch (type) {
+ 	case APPLE_RTKIT_OSLOG_BUFFER_REQUEST:
+ 		apple_rtkit_common_rx_get_buffer(rtk, &rtk->oslog_buffer,
+ 						 APPLE_RTKIT_EP_OSLOG, msg);
+ 		break;
++	case APPLE_RTKIT_OSLOG_FLUSH:
++		/*
++		 * Flush request from oslog coalescer 0. The switch is on bits
++		 * 63:56, which also hold the coalescer id (63:60), so a flush
++		 * from another id goes to the default case and gets no ack.
++		 *
++		 * macOS (RTBuddyOSLogEndpoint::_handleFlushRequest) acks only
++		 * when it owns a buffer for that id, after consuming the cursor,
++		 * by echoing (msg & 0xF0000000FFFFFFFF) | 2 << 56. We never read
++		 * the ring. We echo only for clients that opted in, and only
++		 * while a buffer is handed out.
++		 */
++		if (!rtk->oslog_flush_ack || !rtk->oslog_buffer.size) {
++			dev_warn(rtk->dev, "RTKit: Unknown oslog message: %llx\n",
++				 msg);
++			break;
++		}
++		err = apple_rtkit_send_message(rtk, APPLE_RTKIT_EP_OSLOG,
++			(msg & 0xF0000000FFFFFFFFULL) |
++			FIELD_PREP(APPLE_RTKIT_OSLOG_TYPE, APPLE_RTKIT_OSLOG_FLUSH),
++			NULL, false);
++		if (err)
++			dev_err_ratelimited(rtk->dev,
++				"RTKit: oslog flush ack failed: %d\n", err);
++		else
++			dev_dbg(rtk->dev, "RTKit: oslog flush %llx acknowledged\n",
++				msg);
++		break;
+ 	default:
+ 		dev_warn(rtk->dev, "RTKit: Unknown oslog message: %llx\n",
+ 			 msg);
+@@ -917,6 +947,12 @@
+ }
+ EXPORT_SYMBOL_GPL(apple_rtkit_quiesce);
+ 
++void apple_rtkit_set_oslog_flush_ack(struct apple_rtkit *rtk, bool enable)
++{
++	rtk->oslog_flush_ack = enable;
++}
++EXPORT_SYMBOL_GPL(apple_rtkit_set_oslog_flush_ack);
++
+ int apple_rtkit_wake(struct apple_rtkit *rtk)
+ {
+ 	u64 msg;
+diff -ruN a/include/linux/soc/apple/rtkit.h b/include/linux/soc/apple/rtkit.h
+--- a/include/linux/soc/apple/rtkit.h	2026-11-07 15:14:23.638086998 +0000
++++ b/include/linux/soc/apple/rtkit.h	2026-11-07 15:14:23.646086990 +0000
+@@ -155,6 +155,12 @@
+ bool apple_rtkit_is_crashed(struct apple_rtkit *rtk);
+ 
+ /*
++ * Opt in to acknowledging oslog flush requests (type 2) as macOS does. Call it
++ * after init, before the co-processor boots. Without it, flushes stay unanswered.
++ */
++void apple_rtkit_set_oslog_flush_ack(struct apple_rtkit *rtk, bool enable);
++
++/*
+  * Starts an endpoint. Must be called after boot but before any messages can be
+  * sent or received from that endpoint.
+  */

@@ -1,0 +1,66 @@
+diff --git a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
+index 9581270..f5bd689 100644
+--- a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
++++ b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
+@@ -16,6 +16,7 @@
+ #include <linux/mailbox/apple-dockchannel.h>
+ #include <linux/mailbox_client.h>
+ #include <linux/module.h>
++#include <linux/kexec.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -1263,6 +1264,45 @@ static void dchid_remove(struct platform_device *pdev)
+ 		flush_workqueue(dchid->new_iface_wq);
+ }
+ 
++/*
++ * kexec only (first trial; iBoot reinitialises MTP on a normal reboot).
++ * Without this, MTP stays in RTKit power state ON with RUN set and our
++ * session, and the next kernel's apple_rtkit_wake() waits for a HELLO that
++ * never comes (probe fails with -ETIME). Do the teardown tail of
++ * dchid_remove(): quiesce RTKit, then stop the helper CPU. The next kernel's
++ * probe sets RUN and wakes it. No HID teardown here.
++ * Never PWR_STATE_OFF: MTP cannot restart from it without a cold boot.
++ * kexec_in_progress is not exported, so a modular build does nothing.
++ */
++static bool dchid_kexec_in_progress(void)
++{
++#ifndef MODULE
++	return kexec_in_progress;
++#else
++	return false;
++#endif
++}
++
++static void dchid_shutdown(struct platform_device *pdev)
++{
++	struct dchid_dev *dchid = platform_get_drvdata(pdev);
++	int ret = 0;
++
++	if (!dchid_kexec_in_progress() || !dchid)
++		return;
++
++	if (dchid->rtk && apple_rtkit_is_running(dchid->rtk))
++		ret = apple_rtkit_quiesce(dchid->rtk);
++
++	if (dchid->asc_base) {
++		writel_relaxed(0, dchid->asc_base + APPLE_ASC_CPU_CONTROL);
++		readl_relaxed(dchid->asc_base + APPLE_ASC_CPU_CONTROL);
++	}
++
++	dev_info(dchid->dev, "kexec: MTP RTKit quiesced (%d), helper CPU stopped\n",
++		 ret);
++}
++
+ static const struct of_device_id dchid_of_match[] = {
+ 	{ .compatible = "apple,t8122-dockchannel-hid" },
+ 	{ .compatible = "apple,t8112-dockchannel-hid" },
+@@ -1277,6 +1317,7 @@ static struct platform_driver dchid_platform_driver = {
+ 	},
+ 	.probe = dchid_probe,
+ 	.remove = dchid_remove,
++	.shutdown = dchid_shutdown,
+ };
+ module_platform_driver(dchid_platform_driver);
+ 

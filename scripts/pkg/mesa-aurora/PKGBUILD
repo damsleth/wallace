@@ -1,0 +1,99 @@
+# Wallace (ticket 5049): Mesa with the Apple G16S (M4 / T6040) asahi drivers from aurora-silicon/mesa, for the
+# Arch Linux ARM root. Derived from ALARM's extra/mesa PKGBUILD (26.2.6-1), cut down to what the M4 needs:
+# Gallium asahi + llvmpipe/softpipe (GL, GLES2/3, EGL, GBM, GLX), Vulkan asahi. Same package names as stock
+# (mesa, vulkan-asahi) with a newer epoch:version, so it replaces ALARM's mesa in the root.
+# The source is pinned by commit and tarball sha256; see README.md for the UAPI check against the kernel.
+
+pkgbase=mesa
+pkgname=(mesa vulkan-asahi)
+_commit=8ac88a263afc40ade915c7dfa2f0399f2e4b5558  # aurora-silicon/mesa aurora-wip, 2026-11-08
+pkgver=26.3.0_devel.20261108.g8ac88a26
+pkgrel=1
+epoch=1
+pkgdesc="Open-source OpenGL drivers (aurora-silicon/mesa with Apple G16S support, Wallace build)"
+url="https://github.com/aurora-silicon/mesa"
+arch=(aarch64)
+license=("MIT AND BSD-3-Clause AND SGI-B-2.0")
+makedepends=(
+  clang expat glibc libdisplay-info libdrm libelf libgcc libglvnd libpng libstdc++ libx11 libxcb libxext
+  libxml2 libxrandr libxshmfence libxxf86vm llvm llvm-libs lm_sensors spirv-llvm-translator spirv-tools
+  systemd-libs vulkan-icd-loader wayland xcb-util-keysyms zlib zstd
+  cbindgen cmake elfutils glslang libclc meson python-mako python-packaging python-ply python-pycparser
+  python-yaml wayland-protocols xorgproto
+)
+options=(!lto)  # as ALARM: upstream treats LTO as broken
+source=("mesa-$_commit.tar.gz::https://github.com/aurora-silicon/mesa/archive/$_commit.tar.gz")
+sha256sums=('715b0cb7dfdddcb7d5d5422b670060a55728e93ac832af24f472183be22c3c5c')
+
+prepare() {
+  cd mesa-$_commit
+  # Version string with the package release, as Arch does (Chromium keys its GPU cache on it).
+  echo "26.3.0-devel-aurora.${_commit:0:8}-arch$epoch.$pkgrel" >VERSION
+}
+
+build() {
+  local meson_options=(
+    --optimization 2
+    -D android-libbacktrace=disabled
+    -D b_ndebug=true
+    -D gallium-drivers=asahi,llvmpipe,softpipe
+    -D gallium-d3d12-graphics=disabled
+    -D gallium-d3d12-video=disabled
+    -D gallium-mediafoundation=disabled
+    -D gallium-va=disabled
+    -D android-libperfetto=disabled
+    -D intel-rt=disabled
+    -D microsoft-clc=disabled
+    -D power8=disabled
+    -D gallium-rusticl=false
+    -D gles1=disabled
+    -D html-docs=disabled
+    -D libunwind=disabled
+    -D platforms=x11,wayland
+    -D teflon=false
+    -D valgrind=disabled
+    -D video-codecs=
+    -D vulkan-drivers=asahi
+    -D vulkan-layers=
+    -D vulkan-manifest-per-architecture=false
+  )
+  # arch-meson sets --auto-features enabled, so every feature that cannot apply on aarch64/asahi is disabled above.
+  arch-meson mesa-$_commit build "${meson_options[@]}"
+  meson compile -C build $MAKEFLAGS  # makepkg.conf MAKEFLAGS, e.g. -j2
+}
+
+_pick() {
+  local p="$1" f d; shift
+  for f; do
+    d="$srcdir/$p/${f#$pkgdir/}"
+    mkdir -p "$(dirname "$d")"
+    mv -v "$f" "$d"
+    rmdir -p --ignore-fail-on-non-empty "$(dirname "$f")"
+  done
+}
+
+package_mesa() {
+  depends=(expat glibc libdrm libelf libgcc libglvnd libstdc++ libx11 libxcb libxext libxshmfence libxxf86vm
+           llvm-libs lm_sensors spirv-tools wayland zlib zstd)
+  provides=("mesa-libgl=$epoch:$pkgver-$pkgrel" opengl-driver)
+  conflicts=('mesa-libgl<17.0.1-2')
+  replaces=('mesa-libgl<17.0.1-2')
+
+  meson install -C build --destdir "$pkgdir" --no-rebuild
+  (
+    cd "$pkgdir"
+    _pick vkasahi usr/lib/libvulkan_asahi.so
+    _pick vkasahi usr/share/vulkan/icd.d/asahi_icd.json
+    ln -sr usr/lib/libGLX_{mesa,indirect}.so.0  # indirect rendering, as Arch
+  )
+  install -Dm644 mesa-$_commit/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
+}
+
+package_vulkan-asahi() {
+  pkgdesc="Open-source Vulkan driver for Apple GPUs (aurora-silicon/mesa with G16S support, Wallace build)"
+  depends=(expat glibc libdisplay-info libdrm libgcc libstdc++ libx11 libxcb libxshmfence spirv-tools
+           systemd-libs vulkan-icd-loader wayland xcb-util-keysyms zlib zstd)
+  provides=(vulkan-driver)
+  mv vkasahi/* "$pkgdir"
+  install -Dm644 mesa-$_commit/docs/license.rst -t "$pkgdir/usr/share/licenses/$pkgname"
+}

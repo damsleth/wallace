@@ -1,0 +1,28 @@
+#!/bin/sh
+# /home/user for the Arch root's desktop user (CJ, 2026-11-08). The home lives inside the shared
+# home image (mounted at /root by the nvmeroot init) as /root/.home-cj and is bind-mounted
+# onto /home/user, so it survives Arch root rebuilds like root's own home does. Without a home
+# image (wallace.lan=0, QEMU) the same directory sits on the root image instead.
+# Also re-applies cj's password hash saved by wallace-passwd (a rebuilt root starts locked).
+# Runs as wallace-home-cj.service before logins. Installed by t6040-build-root.arch.guest.sh.
+set -eu
+SRC=/root/.home-cj
+HASH=/root/.wallace/cj.passwd-hash
+id cj >/dev/null 2>&1 || { echo "wallace-home-cj: no user cj" >&2; exit 0; }
+if [ ! -d "$SRC" ]; then
+    mkdir -p "$SRC"
+    cp -a /etc/skel/. "$SRC"/
+    if [ -f /root/.ssh/authorized_keys ]; then
+        install -d -m 0700 "$SRC/.ssh"
+        install -m 0600 /root/.ssh/authorized_keys "$SRC/.ssh/authorized_keys"
+    fi
+    chown -R cj:cj "$SRC"
+    chmod 0700 "$SRC"
+    echo "wallace-home-cj: created $SRC"
+fi
+mkdir -p /home/user
+mountpoint -q /home/user || mount --bind "$SRC" /home/user
+if [ -s "$HASH" ]; then
+    usermod -p "$(cat "$HASH")" cj && echo "wallace-home-cj: password restored from $HASH"
+fi
+exit 0

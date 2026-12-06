@@ -1,0 +1,39 @@
+#!/bin/sh
+# OpenRC local.d: load the crash kernel (tickets 5026, 5041) so a panic jumps into it instead
+# of ending in a watchdog reset that scrubs RAM. Does nothing unless this boot reserved a
+# region for it (crashkernel= on the cmdline), so it is safe on every boot object. Loads only
+# files that match their SHA256SUMS. Design: evidence/2026-11-02-t6040-5026-crash-kernel-design.md.
+
+log() { echo "wallace-crash: $*" >/dev/kmsg 2>/dev/null; echo "wallace-crash: $*"; }
+
+grep -q 'crashkernel=' /proc/cmdline || exit 0
+D=""
+for d in /mnt/linux/wallace-crash /mnt/sd/wallace-crash; do
+    [ -f "$d/SHA256SUMS" ] && { D=$d; break; }
+done
+[ -n "$D" ] || { log "crashkernel= is set but no wallace-crash/SHA256SUMS on the linux partition; not loaded"; exit 0; }
+( cd "$D" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ) ||
+    { log "$D does not match its SHA256SUMS; not loaded"; exit 0; }
+[ -f "$D/Image" ] && [ -f "$D/initramfs-crash.cpio.gz" ] ||
+    { log "$D lacks Image or initramfs-crash.cpio.gz; not loaded"; exit 0; }
+grep -q " Image$" "$D/SHA256SUMS" && grep -q " initramfs-crash.cpio.gz$" "$D/SHA256SUMS" ||
+    { log "SHA256SUMS does not cover Image and initramfs-crash.cpio.gz; not loaded"; exit 0; }
+
+# nr_cpus=1: never start a spin-table secondary that the dead kernel never released.
+# loglevel=7 rather than ignore_loglevel, so the crash init can quiet the console under its pager.
+# console=tty0 last: it becomes /dev/console, which the crash init opens.
+CMDLINE="nr_cpus=1 maxcpus=1 idle=nop nokaslr pd_ignore_unused clk_ignore_unused reset_devices"
+CMDLINE="$CMDLINE loglevel=7 printk.devkmsg=on console=ttydc0 console=tty0 fbcon=font:TER16x32"
+CMDLINE="$CMDLINE rdinit=/init wallace.crash=1"
+[ -f "$D/cmdline" ] && CMDLINE=$(cat "$D/cmdline")
+
+if kexec -p -s "$D/Image" --initrd="$D/initramfs-crash.cpio.gz" --append="$CMDLINE"; then
+    if [ "$(cat /sys/kernel/kexec_crash_loaded 2>/dev/null)" = 1 ]; then
+        log "crash kernel loaded from $D ($(grep ' Image$' "$D/SHA256SUMS" | cut -c1-16))"
+    else
+        log "kexec -p returned 0 but kexec_crash_loaded is not 1"
+    fi
+else
+    log "kexec -p failed (rc $?); no crash kernel this boot"
+fi
+exit 0

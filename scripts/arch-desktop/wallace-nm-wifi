@@ -1,0 +1,57 @@
+#!/bin/sh
+# NetworkManager WiFi profiles from the boot's wpa_supplicant.conf (ticket 5059).
+# The nvmeroot init installs /etc/wpa_supplicant/wpa_supplicant.conf from the initramfs on
+# every boot. This turns each network={} block into an NM keyfile under /run, so the
+# credentials stay out of git and out of the persistent root, exactly as with wpa_supplicant.
+# Runs as wallace-nm-wifi.service before NetworkManager (WIFI_STACK=nm-iwd only).
+# Usage: wallace-nm-wifi [wpa_supplicant.conf] [output dir]
+set -u
+CONF=${1:-/etc/wpa_supplicant/wpa_supplicant.conf}
+OUT=${2:-/run/NetworkManager/system-connections}
+log() { echo "wallace-nm-wifi: $*" >&2; }
+[ -r "$CONF" ] || { log "no $CONF; no WiFi profiles"; exit 0; }
+umask 077
+mkdir -p "$OUT"
+
+# One line per network, fields separated by US (0x1f; a tab would collapse empty fields in read):
+# ssid, psk, key_mgmt, priority, psk_quoted, scan_ssid.
+awk '
+function val(s) { sub(/^[ \t]*[a-z_]+=/, "", s); return s }
+/^[ \t]*network=\{/ { inb=1; ssid=""; psk=""; km=""; pr="0"; q="0"; hid="0"; next }
+inb && /^[ \t]*\}/ { if (ssid != "") printf "%s\037%s\037%s\037%s\037%s\037%s\n", ssid, psk, km, pr, q, hid; inb=0; next }
+inb && /^[ \t]*ssid=/ { v=val($0); if (v ~ /^".*"$/) ssid=substr(v, 2, length(v)-2); else ssid="HEX:" v }
+inb && /^[ \t]*psk=/ { v=val($0); if (v ~ /^".*"$/) { psk=substr(v, 2, length(v)-2); q="1" } else psk=v }
+inb && /^[ \t]*key_mgmt=/ { km=val($0) }
+inb && /^[ \t]*priority=/ { pr=val($0) }
+inb && /^[ \t]*scan_ssid=1/ { hid="1" }
+' "$CONF" | {
+n=0
+US=$(printf '\037')
+while IFS="$US" read -r ssid psk km pr q hid; do
+    n=$((n + 1))
+    case "$ssid" in
+        HEX:*) log "network $n: hex SSID not supported, skipped"; continue ;;
+        *[\;\\]*) log "network $n: SSID contains ; or backslash, skipped"; continue ;;
+    esac
+    # GKeyFile string escapes: a backslash must be doubled, a leading space written as \s.
+    psk=$(printf '%s' "$psk" | sed 's/\\/\\\\/g; s/^ /\\s/')
+    f="$OUT/wallace-wifi-$n.nmconnection"
+    {
+        printf '[connection]\nid=wallace-wifi-%s\ntype=wifi\nautoconnect-priority=%s\n\n' "$n" "$pr"
+        printf '[wifi]\nmode=infrastructure\nssid=%s\n' "$ssid"
+        [ "$hid" = 1 ] && printf 'hidden=true\n'
+        printf '\n'
+        case "$km" in
+            NONE) ;;
+            *) [ -n "$psk" ] || { log "network $n: no psk and key_mgmt=${km:-default}, written as open"; }
+               [ -n "$psk" ] && printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$psk" ;;
+        esac
+        # Same DHCP identity as wpa_supplicant + networkd (ClientIdentifier=mac): the router
+        # hands out the pinned lease (192.0.2.12).
+        printf '[ipv4]\nmethod=auto\ndhcp-client-id=mac\n\n[ipv6]\nmethod=auto\n'
+    } > "$f"
+    chmod 600 "$f"
+    log "network $n: profile wallace-wifi-$n (priority $pr)"
+done
+}
+exit 0

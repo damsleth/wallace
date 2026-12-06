@@ -1,0 +1,164 @@
+#!/bin/busybox sh
+# /init of the crash-kernel initramfs (tickets 5026, 5041). The crash kernel is entered by a
+# crash kexec from a panicked kernel, without iBoot, so the dead kernel's RAM, including the
+# ramoops region, is still there. This init shows that record on tty0 and sends it to the
+# DockChannel console (ttydc0/ttyDC0) for a tethered host to capture. It touches no storage
+# and NEVER reboots or exits: a reboot goes through iBoot, which scrubs DRAM, and init exiting
+# panics the crash kernel, which then stops petting the watchdog. CJ photographs the screen
+# and power-cycles. Design: evidence/2026-11-02-t6040-5026-crash-kernel-design.md.
+#
+# Host harness: CRASH_TEST_ROOT=<dir> runs one pass against files instead of the kernel
+# (no mounts, no keymap load, no shell), with the paths below taken from that directory.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+BB=${CRASH_BB:-/bin/busybox}
+T=${CRASH_TEST_ROOT:-}
+PSTORE=$T/sys/fs/pstore
+VMCORE=$T/proc/vmcore
+VMCORE_DMESG=$T/usr/sbin/vmcore-dmesg
+WORK=$T/run/crash
+CMDLINE=$T/proc/cmdline
+WDT=$T/sys/class/watchdog/watchdog0
+TTY0=$T/dev/tty0
+PAGE_LINES=55       # TER16x32 on the 3024x1964 panel gives 61 rows; 2 header lines + margin
+PAGE_COLS=188
+PAGE_SECS=${CRASH_PAGE_SECS:-15}
+SCREEN_TAIL=300
+
+say() {
+    echo "wallace-crash: $*" >/dev/kmsg 2>/dev/null
+    echo "wallace-crash: $*"
+}
+
+# Never return. In test mode, stop instead.
+park() {
+    [ -n "$T" ] && exit 0
+    while :; do "$BB" sleep 3600; done
+}
+
+if [ -z "$T" ]; then
+    "$BB" mount -t proc none /proc
+    "$BB" mount -t sysfs none /sys
+    "$BB" mount -t devtmpfs none /dev
+    # No /dev/console node in the archive (it is built without root), so the kernel started
+    # this init with no stdio. Take the console now that devtmpfs is up.
+    # Guarded: a failed exec redirection would end this shell, and init must never exit.
+    [ -c /dev/console ] && exec 0</dev/console 1>/dev/console 2>&1
+    "$BB" mkdir -p /run
+    "$BB" mount -t tmpfs -o mode=0755 none /run
+    "$BB" mountpoint -q /sys/fs/pstore || "$BB" mount -t pstore none /sys/fs/pstore
+    # Quiet the console so kernel messages do not scribble over the pager; /dev/kmsg and
+    # the crash kernel's own dmesg (sent to the DockChannel below) still have everything.
+    echo 1 >/proc/sys/kernel/printk 2>/dev/null || true
+    # Norwegian console keymap: a project rule for every image. No keyboard works in the
+    # crash kernel (MTP is left in the dead kernel's session), but the rule has no exceptions.
+    if "$BB" loadkmap < /etc/wallace-no.bmap 2>/dev/null; then
+        say "Norwegian console keymap loaded"
+    else
+        say "WARNING: loadkmap failed; console stays US"
+    fi
+fi
+
+# ttydc0 on the 7.1 kernels, ttyDC0 on the Aurora 7.3 base.
+DC=""
+for t in $T/dev/ttydc0 $T/dev/ttyDC0; do
+    [ -c "$t" ] || { [ -n "$T" ] && [ -f "$t" ]; } || continue
+    DC=$t; break
+done
+
+"$BB" mkdir -p "$WORK"
+
+banner() {
+    echo "=============================================================================="
+    echo " WALLACE CRASH KERNEL: the previous kernel panicked; this is its record."
+    echo " Do NOT reboot: a reboot scrubs RAM. Photograph every page, then power-cycle."
+    echo " crash kernel: $("$BB" uname -r 2>/dev/null)"
+    echo " cmdline:      $("$BB" cat "$CMDLINE" 2>/dev/null)"
+    echo " watchdog0:    state=$("$BB" cat "$WDT/state" 2>/dev/null || echo none) timeout=$("$BB" cat "$WDT/timeout" 2>/dev/null || echo ?)s"
+    echo "=============================================================================="
+}
+
+# Collect the record into tmpfs: pstore (the dead kernel's console zone, and a dmesg dump if
+# crash_kexec_post_notifiers was set), vmcore-dmesg when the binary and /proc/vmcore exist,
+# and this kernel's own log.
+for f in "$PSTORE"/*; do
+    [ -f "$f" ] && "$BB" cp "$f" "$WORK/"
+done
+if [ -x "$VMCORE_DMESG" ] && [ -e "$VMCORE" ]; then
+    "$VMCORE_DMESG" "$VMCORE" >"$WORK/vmcore-dmesg.txt" 2>"$WORK/vmcore-dmesg.err" ||
+        say "vmcore-dmesg failed: $("$BB" head -c 200 "$WORK/vmcore-dmesg.err")"
+    [ -s "$WORK/vmcore-dmesg.err" ] || "$BB" rm -f "$WORK/vmcore-dmesg.err"
+fi
+if [ -z "$T" ]; then
+    "$BB" dmesg >"$WORK/crash-kernel-dmesg.txt" 2>/dev/null
+fi
+
+# The DockChannel copy: every file between markers, with its size and sha256, so the host
+# can cut the transcript back into files and check them.
+send_records() {
+    banner
+    n=0
+    for f in "$WORK"/*; do
+        [ -f "$f" ] || continue
+        name=${f##*/}
+        size=$("$BB" wc -c <"$f")
+        sum=$("$BB" sha256sum "$f" | "$BB" cut -d' ' -f1)
+        echo "=== WALLACE-CRASH BEGIN $name $size $sum ==="
+        "$BB" cat "$f"
+        echo
+        echo "=== WALLACE-CRASH END $name ==="
+        n=$((n + 1))
+    done
+    echo "=== WALLACE-CRASH DONE $n files ==="
+}
+if [ -n "$DC" ]; then
+    send_records >"$DC" 2>&1
+    say "record sent to $DC"
+else
+    say "WARNING: no DockChannel console; the record is on the screen only"
+fi
+
+# The screen copy: the most useful single record, newest lines last. A dmesg dump holds the
+# oops and panic; otherwise the console zone, which holds them too when ignore_loglevel was
+# on; otherwise the full log from vmcore.
+PRIMARY=""
+for f in "$WORK"/dmesg-ramoops-0 "$WORK"/console-ramoops-0 "$WORK"/vmcore-dmesg.txt; do
+    [ -s "$f" ] && { PRIMARY=$f; break; }
+done
+if [ -n "$PRIMARY" ]; then
+    "$BB" tail -n "$SCREEN_TAIL" "$PRIMARY" | "$BB" cut -c1-"$PAGE_COLS" >"$WORK/.screen"
+else
+    printf '%s\n' "No record found: pstore is empty and there is no vmcore-dmesg." \
+        "Either the ramoops region did not survive, or this kernel could not map it." \
+        "Files collected: $("$BB" ls "$WORK" | "$BB" tr '\n' ' ')" >"$WORK/.screen"
+fi
+
+# A shell on the DockChannel for a tethered host, after the record is out.
+if [ -z "$T" ] && [ -n "$DC" ]; then
+    ( while :; do "$BB" setsid -c "$BB" sh -i <"$DC" >"$DC" 2>&1; "$BB" sleep 1; done ) &
+fi
+
+# Page through the screen copy on tty0 until power-off.
+lines=$("$BB" wc -l <"$WORK/.screen")
+pages=$(( (lines + PAGE_LINES - 1) / PAGE_LINES ))
+[ "$pages" -ge 1 ] || pages=1
+show() {
+    p=1
+    while [ "$p" -le "$pages" ]; do
+        first=$(( (p - 1) * PAGE_LINES + 1 ))
+        last=$(( p * PAGE_LINES ))
+        printf '\033[H\033[2J'
+        echo "WALLACE CRASH  ${PRIMARY##*/}  page $p/$pages  (last $lines lines; photograph each page)"
+        echo "------------------------------------------------------------------------------"
+        "$BB" sed -n "${first},${last}p" "$WORK/.screen"
+        "$BB" sleep "$PAGE_SECS"
+        p=$((p + 1))
+    done
+}
+{ banner; "$BB" sleep "$PAGE_SECS"; } >>"$TTY0" 2>&1
+while :; do
+    show >>"$TTY0" 2>&1
+    [ -n "$T" ] && break
+done
+park

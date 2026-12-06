@@ -1,0 +1,125 @@
+#!/bin/busybox sh
+# The shutdown program for the loop root on exFAT, run as PID 1 by either init:
+#   - BusyBox init (Alpine root): its SIGQUIT ::restart action execs this with no
+#     arguments from inside the running root; we pivot into /run/initramfs ourselves.
+#     The verb comes from /run/initramfs/action (written by t6040-sdroot-powerctl).
+#   - systemd (Arch root, ticket 5048): systemd-shutdown remounts everything
+#     read-only, pivots into /run/initramfs itself (old root at /oldroot) and execs
+#     /shutdown <verb> [options]; /dev /proc /sys /run are already bind-mounted.
+# The shebang is /bin/busybox so it resolves in both: the root's busybox before
+# the BusyBox pivot, the tmpfs copy after systemd's. On the BusyBox entry we re-run
+# ourselves under the tmpfs busybox at once: an interpreter executing from the root
+# keeps /oldroot busy and the final umount fails (caught by the 5048 QEMU test).
+if [ -z "${1:-}" ] && [ "${WALLACE_SHUTDOWN_TMPFS:-}" != 1 ] && [ -x /run/initramfs/bin/busybox ]; then
+    WALLACE_SHUTDOWN_TMPFS=1 exec /run/initramfs/bin/busybox sh "$0"
+fi
+# Host regression: scripts/t6040-test-sdroot-shutdown.sh (ticket 3006);
+# systemd path: scripts/t6040-test-nvmeroot-qemu.sh (ticket 5048).
+if [ -n "${1:-}" ]; then
+    ENTRY=systemd
+    BB=/bin/busybox
+    ROOT=
+else
+    ENTRY=busybox
+    BB=/run/initramfs/bin/busybox
+    ROOT=/run/initramfs
+fi
+
+say() { echo "sdroot-shutdown: $*" >/dev/console 2>/dev/null; }
+fail() {
+    say "STOP: $*"
+    say "Filesystems remain mounted; manual recovery is required."
+    exec "$BB" sh -i </dev/console >/dev/console 2>&1
+}
+# Exact match on the mount-point column of /proc/mounts.
+mounted() { $BB awk -v m="$1" '$2 == m { f = 1 } END { exit !f }' /proc/mounts; }
+
+[ "$$" -eq 1 ] || fail "shutdown program is not PID 1"
+if [ "$ENTRY" = systemd ]; then
+    # Never refuse a verb here: failing would leave the exFAT and the loop root mounted at
+    # power-off, which is the exact failure this program exists to prevent.
+    case "$1" in
+        reboot|poweroff) ACTION=$1 ;;
+        halt) ACTION=poweroff ;;
+        *) say "verb '$1' handled as reboot"; ACTION=reboot ;;
+    esac
+else
+    ACTION=$($BB cat "$ROOT/action" 2>/dev/null || echo reboot)
+    case "$ACTION" in reboot|poweroff) ;; *) fail "invalid action '$ACTION'" ;; esac
+fi
+
+say "syncing and detaching the SD root for $ACTION ($ENTRY)"
+$BB sync
+if [ "$ENTRY" = busybox ]; then
+    # OpenRC's mount-ro service may already have removed this bind view. It is /mnt/linux on the NVMe
+    # root and /mnt/sd on the SD root and on NVMe roots before 2026-11-01, so check both. Only a real
+    # mount point in /proc/mounts matches, so /mnt/sd being a symlink to /mnt/linux is not counted twice.
+    for view in /mnt/linux /mnt/sd; do
+        if mounted "$view"; then
+            $BB umount "$view" || fail "cannot unmount the $view bind mount"
+        fi
+    done
+
+    cd "$ROOT" || fail "cannot enter shutdown tmpfs"
+    $BB pivot_root . oldroot || fail "pivot_root back to shutdown tmpfs failed"
+    cd /
+    BB=/bin/busybox
+fi
+
+# Both directories were created by /init; this tmpfs may now be read-only. systemd has
+# already bind-mounted /proc and /dev here, so only mount what is missing.
+mounted /proc || $BB mount -t proc none /proc || fail "cannot mount shutdown proc"
+mounted /dev || $BB mount -t devtmpfs none /dev || fail "cannot mount shutdown devtmpfs"
+# sysfs lists every attached loop (below). The init creates /sys in the tmpfs since 5048.
+[ ! -d /sys ] || mounted /sys || $BB mount -t sysfs none /sys || fail "cannot mount shutdown sysfs"
+say "running from shutdown tmpfs"
+
+# Everything mounted below the old root by /init and OpenRC (/run, /dev/shm,
+# /dev/pts, securityfs, ...) has to go before the root itself. Newest first,
+# re-checking each point so stacked mounts are peeled one at a time.
+for m in $($BB awk '$2 ~ /^\/oldroot\// { print $2 }' /proc/mounts | $BB tac); do
+    mounted "$m" || continue
+    $BB umount "$m" || fail "cannot unmount $m"
+done
+$BB mount -o remount,ro /oldroot || fail "cannot remount ext4 root read-only"
+$BB sync
+$BB umount /oldroot || fail "cannot unmount ext4 root"
+
+LOOP=$($BB cat /loopdev 2>/dev/null || true)
+if [ -n "$LOOP" ] && $BB losetup "$LOOP" >/dev/null 2>&1; then
+    $BB losetup -d "$LOOP" || fail "cannot detach $LOOP"
+fi
+# Then every other attached loop device (wallace-home.img on the NVMe root, 5048): any
+# loop left attached keeps the exFAT busy. An attached loop has a backing_file in sysfs.
+# Skip the device the exFAT itself is mounted from: on the M4 that is nvme0n1p3 (never a
+# loop), but the host regression mounts a loop-backed exFAT, and detaching it there
+# (autoclear) made every clean case read as dirty.
+SDDEV=$($BB awk '$2 == "/sd" { print $1 }' /proc/mounts)
+for b in /sys/block/loop*/loop/backing_file; do
+    [ -e "$b" ] || continue
+    l=/dev/${b#/sys/block/}; l=${l%%/loop/backing_file}
+    [ "$l" != "$SDDEV" ] || continue
+    $BB losetup -d "$l" || fail "cannot detach $l ($($BB cat "$b" 2>/dev/null))"
+done
+$BB sync
+$BB umount /sd || fail "cannot cleanly unmount SD64 exFAT"
+$BB sync
+
+# Report success only if neither filesystem is mounted and the loop is gone.
+if $BB grep -Eq ' /(sd|oldroot)( |/)' /proc/mounts; then
+    fail "SD64 or the ext4 root is still mounted"
+fi
+if [ -n "$LOOP" ] && $BB losetup "$LOOP" >/dev/null 2>&1; then
+    fail "$LOOP is still attached"
+fi
+for b in /sys/block/loop*/loop/backing_file; do
+    l=/dev/${b#/sys/block/}; l=${l%%/loop/backing_file}
+    [ "$l" != "$SDDEV" ] || continue
+    [ -e "$b" ] && fail "a loop device is still attached ($($BB cat "$b" 2>/dev/null))"
+done
+say "SD64 and its ext4 root are cleanly unmounted"
+
+case "$ACTION" in
+    poweroff) exec $BB poweroff -f ;;
+    reboot)   exec $BB reboot -f ;;
+esac

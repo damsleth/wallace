@@ -1,0 +1,30 @@
+From c64e4895d112846a1cdc0645192fd209ee455d57 Mon Sep 17 00:00:00 2001
+From: Sven Peter <sven@kernel.org>
+Date: Thu, 6 Aug 2026 17:04:31 +0200
+Subject: [PATCH 4/7] nvme-apple: Never set the opcode in the NVMMU TCB
+
+macOS always sets this to zero and the firmware starting with macOS 15
+has started to complain about what we're doing here.
+
+Fixes: 5bd2927aceba ("nvme-apple: Add initial Apple SoC NVMe driver")
+Signed-off-by: Sven Peter <sven@kernel.org>
+---
+ drivers/nvme/host/apple.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index f134b5ffb7..1ea732c3df 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -318,7 +318,7 @@ static void apple_nvme_submit_cmd_t8103(struct apple_nvme_queue *q,
+ 	u32 tag = nvme_tag_from_cid(cmd->common.command_id);
+ 	struct apple_nvmmu_tcb *tcb = &q->tcbs[tag];
+ 
+-	tcb->opcode = cmd->common.opcode;
++	tcb->opcode = 0;
+ 	tcb->prp1 = cmd->common.dptr.prp1;
+ 	tcb->prp2 = cmd->common.dptr.prp2;
+ 	tcb->length = cmd->rw.length;
+-- 
+2.34.1
+

@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sat, 7 Nov 2026 17:30:00 +0100
+Subject: [PATCH] HID: apple-dockchannel-hid, soc: apple: rtkit: persistent MTP oslog carve-out
+
+The MTP firmware keeps its oslog buffer for its whole life. After any
+non-cold restart (kexec, unbind/rebind) it re-announces the same IOVA
+and does not wait for a reply. Linux had freed that buffer, so the
+firmware crashed on it. This is the 5036 kexec failure.
+
+macOS RTBuddy maps a re-announced buffer (nonzero IOVA) again and sends
+no reply. It keeps coalescer buffers across IOP sleep.
+
+Changes:
+- rtkit: record the endpoint in struct apple_rtkit_shmem, so that
+  shmem_setup can recognise the oslog request.
+- dockchannel-hid: an optional "oslog" memory-region, a no-map
+  reserved-memory node with "reg" and "iommu-addresses" naming this
+  device. The IOMMU core maps it 1:1 when the device attaches, before
+  RUN.
+  - On the cold-boot request (IOVA 0), hand out the carve-out zeroed and
+    let rtkit reply.
+  - On a re-announce inside the carve-out, reuse it and set is_mapped,
+    so no reply is sent, as macOS does.
+  - Never free it.
+  - A cold request larger than the carve-out falls back to
+    dma_alloc_coherent with a warning.
+  - Probe refuses a phandle or size mismatch.
+  - Without the region, behaviour is unchanged.
+
+DT: dts/...-s2idle3-mtposlog.dts (PHYS 0x10400000000 + 0x8000, IOVA
+0x10000004000, the dart-mtp vm-base). Ticket 5036 option D.
+Wallace kbuild flag T6040_MTP_OSLOG_CARVEOUT=1. CJ's go is for a
+chainload build; a kexec or unbind/rebind run needs its own go.
+
+First-chainload checks:
+- /proc/iomem shows 10400000000-10400007fff as top-level reserved.
+- dmesg has "oslog carve-out [mem 0x10400000000-0x10400007fff] at IOVA
+  0x10000004000".
+- With dyndbg on rtkit.c, the request is 0x6000 at IOVA 0, and the
+  reply carries 0x10000004000.
+- No "exceeds the carve-out" warning.
+- Keyboard and trackpad come up.
+
+Fail signatures:
+- "bad oslog carve-out" at probe: a DT, phandle or size mismatch.
+- The MTP crashes after RUN: the DART direct mapping is missing.
+Either way, drop the DT node.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
+index 6d72eb3..303d808 100644
+--- a/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
++++ b/drivers/hid/apple-dockchannel-hid/apple_dockchannel_hid.c
+@@ -20,6 +20,8 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
++#include <linux/io.h>		/* 5036 D; kept apart from the kexec-shutdown include hunk */
++#include <linux/of_address.h>
+ #include <linux/slab.h>
+ #include <linux/soc/apple/rtkit.h>
+ #include <linux/spinlock.h>
+@@ -196,6 +198,11 @@ struct dchid_dev {
+ 	void __iomem *sram_base;
+ 	struct resource sram_res;
+ 
++	/* Persistent oslog carve-out (optional, "oslog" memory-region) */
++	void *oslog_va;
++	struct resource oslog_res;
++	dma_addr_t oslog_iova;
++
+ 	bool id_ready;
+ 	bool power_req_v1;
+ 	struct dchid_stm_id device_id;
+@@ -1103,6 +1110,63 @@ static void dchid_rx_callback(struct mbox_client *cl, void *mssg)
+ 	dchid_consume_rx(dchid);
+ }
+ 
++/* RTKit oslog endpoint (APPLE_RTKIT_EP_OSLOG in rtkit.c) */
++#define DCHID_RTKIT_EP_OSLOG 8
++
++static bool dchid_in_oslog(struct dchid_dev *dchid, dma_addr_t iova, size_t size)
++{
++	size_t len = resource_size(&dchid->oslog_res);
++
++	return dchid->oslog_va && iova >= dchid->oslog_iova && size <= len &&
++	       iova - dchid->oslog_iova <= len - size;
++}
++
++/*
++ * The MTP firmware keeps its oslog buffer for its whole life: after any restart
++ * that is not a cold boot (QUIESCED or SLEEP, then INIT), it re-announces the
++ * same IOVA and does not wait for a reply. macOS maps the announced buffer again
++ * (RTBuddyOSLogEndpoint). A dma_alloc_coherent buffer dies with the driver
++ * session (apple_rtkit_reinit frees it) and with kexec (new DART tables), so the
++ * firmware crashes on its stale buffer. Instead, hand out a reserved,
++ * no-map carve-out that the DART maps 1:1 at a fixed IOVA ("iommu-addresses")
++ * in every kernel, and accept its re-announcement without a reply.
++ */
++static int dchid_oslog_setup(struct dchid_dev *dchid, struct apple_rtkit_shmem *bfr)
++{
++	if (!bfr->iova) {
++		if (!dchid_in_oslog(dchid, dchid->oslog_iova, bfr->size)) {
++			/*
++			 * Never cost the cold boot its keyboard and trackpad over a
++			 * wrong size guess: fall back to a session buffer (the
++			 * pre-carve-out behaviour; kexec/rebind then fail as before).
++			 */
++			dev_warn(dchid->dev,
++				 "oslog request 0x%zx exceeds the carve-out, using a session buffer\n",
++				 bfr->size);
++			bfr->buffer = dma_alloc_coherent(dchid->dev, bfr->size,
++							 &bfr->iova, GFP_KERNEL);
++			return bfr->buffer ? 0 : -ENOMEM;
++		}
++		/* Fresh request: the firmware has no buffer, so start clean */
++		memset(dchid->oslog_va, 0, resource_size(&dchid->oslog_res));
++		bfr->iova = dchid->oslog_iova;
++		bfr->buffer = dchid->oslog_va;
++		return 0; /* rtkit replies with the IOVA */
++	}
++
++	if (!dchid_in_oslog(dchid, bfr->iova, bfr->size)) {
++		dev_err(dchid->dev, "oslog re-announced outside the carve-out: %pad+0x%zx\n",
++			&bfr->iova, bfr->size);
++		return -EFAULT;
++	}
++
++	dev_info(dchid->dev, "oslog buffer re-announced at %pad, reusing the carve-out\n",
++		 &bfr->iova);
++	bfr->buffer = dchid->oslog_va + (bfr->iova - dchid->oslog_iova);
++	bfr->is_mapped = true; /* as macOS: no reply to a re-announcement */
++	return 0;
++}
++
+ static int dchid_rtkit_shmem_setup(void *cookie, struct apple_rtkit_shmem *bfr)
+ {
+ 	struct dchid_dev *dchid = cookie;
+@@ -1112,6 +1176,9 @@ static int dchid_rtkit_shmem_setup(void *cookie, struct apple_rtkit_shmem *bfr)
+ 		.name = "rtkit_map",
+ 	};
+ 
++	if (dchid->oslog_va && bfr->endpoint == DCHID_RTKIT_EP_OSLOG)
++		return dchid_oslog_setup(dchid, bfr);
++
+ 	if (!bfr->iova) {
+ 		bfr->buffer = dma_alloc_coherent(dchid->dev, bfr->size,
+ 						 &bfr->iova, GFP_KERNEL);
+@@ -1137,10 +1204,70 @@ static void dchid_rtkit_shmem_destroy(void *cookie, struct apple_rtkit_shmem *bf
+ {
+ 	struct dchid_dev *dchid = cookie;
+ 
++	/* The carve-out outlives the RTKit session; never free it */
++	if (bfr->buffer && dchid_in_oslog(dchid, bfr->iova, bfr->size))
++		return;
++
+ 	if (bfr->buffer)
+ 		dma_free_coherent(dchid->dev, bfr->size, bfr->buffer, bfr->iova);
+ }
+ 
++/*
++ * Optional "oslog" memory-region: a no-map reserved-memory node with "reg" and
++ * "iommu-addresses = <&mtp_hid IOVA SIZE>" (the client, not the DART). The IOMMU core maps it 1:1 when the
++ * device attaches, before probe sets RUN. Absent: old behaviour.
++ */
++static int dchid_map_oslog_carveout(struct dchid_dev *dchid)
++{
++	struct device_node *np = dchid->dev->of_node, *rmem;
++	const __be32 *prop;
++	int idx, len, na, ns;
++	u64 iova, size;
++
++	idx = of_property_match_string(np, "memory-region-names", "oslog");
++	if (idx < 0)
++		return 0;
++
++	rmem = of_parse_phandle(np, "memory-region", idx);
++	if (!rmem)
++		return -EINVAL;
++
++	if (of_address_to_resource(rmem, 0, &dchid->oslog_res)) {
++		of_node_put(rmem);
++		return -EINVAL;
++	}
++
++	na = of_n_addr_cells(np);	/* the client's bus, as the IOMMU core reads it */
++	ns = of_n_size_cells(np);
++	prop = of_get_property(rmem, "iommu-addresses", &len);
++	/* The phandle must name this device, or the IOMMU core skips the mapping */
++	if (!prop || len != (1 + na + ns) * sizeof(__be32) ||
++	    be32_to_cpup(prop) != np->phandle) {
++		of_node_put(rmem);
++		return -EINVAL;
++	}
++	iova = of_read_number(prop + 1, na);
++	size = of_read_number(prop + 1 + na, ns);
++	of_node_put(rmem);
++
++	if (size != resource_size(&dchid->oslog_res))
++		return -EINVAL;
++
++	dchid->oslog_iova = iova;
++	dchid->oslog_va = devm_memremap(dchid->dev, dchid->oslog_res.start,
++					size, MEMREMAP_WC);
++	if (IS_ERR(dchid->oslog_va)) {
++		int ret = PTR_ERR(dchid->oslog_va);
++
++		dchid->oslog_va = NULL;
++		return ret;
++	}
++
++	dev_info(dchid->dev, "oslog carve-out %pR at IOVA %pad\n",
++		 &dchid->oslog_res, &dchid->oslog_iova);
++	return 0;
++}
++
+ static const struct apple_rtkit_ops dchid_rtkit_ops = {
+ 	.shmem_setup = dchid_rtkit_shmem_setup,
+ 	.shmem_destroy = dchid_rtkit_shmem_destroy,
+@@ -1201,6 +1328,10 @@ static int dchid_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to map helper CPU\n");
+ 
++	ret = dchid_map_oslog_carveout(dchid);
++	if (ret)
++		return dev_err_probe(dev, ret, "bad oslog carve-out\n");
++
+ 	dchid->dc_mbox_client.dev = dev;
+ 	dchid->dc_mbox_client.tx_block = true;
+ 	dchid->dc_mbox_client.rx_callback = dchid_rx_callback;
+diff --git a/drivers/soc/apple/rtkit.c b/drivers/soc/apple/rtkit.c
+index ef0c399..f3f5271 100644
+--- a/drivers/soc/apple/rtkit.c
++++ b/drivers/soc/apple/rtkit.c
+@@ -277,6 +277,7 @@ static int apple_rtkit_common_rx_get_buffer(struct apple_rtkit *rtk,
+ 	buffer->buffer = NULL;
+ 	buffer->iomem = NULL;
+ 	buffer->is_mapped = false;
++	buffer->endpoint = ep;
+ 
+ 	dev_dbg(rtk->dev, "RTKit: buffer request for 0x%zx bytes at %pad\n",
+ 		buffer->size, &buffer->iova);
+diff --git a/include/linux/soc/apple/rtkit.h b/include/linux/soc/apple/rtkit.h
+index 42a0666..05e6720 100644
+--- a/include/linux/soc/apple/rtkit.h
++++ b/include/linux/soc/apple/rtkit.h
+@@ -32,6 +32,8 @@ struct apple_rtkit_shmem {
+ 	dma_addr_t iova;
+ 	bool is_mapped;
+ 	void *private;
++	/* RTKit endpoint the request came from; set before shmem_setup */
++	u8 endpoint;
+ };
+ 
+ /*

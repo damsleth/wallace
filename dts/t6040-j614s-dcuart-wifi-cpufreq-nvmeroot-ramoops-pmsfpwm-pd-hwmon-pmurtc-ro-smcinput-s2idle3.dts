@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * bundle-2g: the 2d DT plus the ANS/APCIE power domains held on across s2idle (wallace 5045).
+ * keep-ANS leaves ANS running with CC.EN = 1; genpd would
+ * otherwise power these domains off at noirq, and a post-M4 ANS cannot be started again once its domain
+ * drops (Aurora 9b4b48e71b marks the same three apple,always-on). The kernel side also sets an awake
+ * path on the NVMe domain devices. ps_apcie_phy_sw is left as is: no device references it, so genpd
+ * never powers it off in suspend. Making it always-on could make pmgr power it on at boot.
+ * Kernel: keep-ANS v3, kbd-wake v2 (wake capable, off by default). Inert until `echo freeze` (CJ only).
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd-hwmon-pmurtc-ro-smcinput.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon, PMU SPMI + SMC RTC read-only, SMC lid/power input, s2idle v3: ANS domains always-on, kbd wake off by default]";
+};
+
+&ps_ans {
+	apple,always-on;
+};
+
+&ps_apcie_sys_st0 {
+	apple,always-on;
+};
+
+&ps_apcie_sys_st1 {
+	apple,always-on;
+};

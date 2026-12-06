@@ -1,0 +1,35 @@
+From 1e8c7bbc50691160b7c3c57e1b9856b6c1328721 Mon Sep 17 00:00:00 2001
+From: Sven Peter <sven@kernel.org>
+Date: Thu, 6 Aug 2026 17:04:33 +0200
+Subject: [PATCH 6/7] nvme-apple: Require page aligned buffers on the admin
+ queue
+
+Now that we have a quick to align buffers on the admin queue to the NVMe
+controller page size use it for Apple controllers. This fixes pre-M1
+controllers, which always rejected unaligned requests, and also makes
+this driver work for M4 SoCs and for M1/M2/M3 SoCs that have been
+updated to the firmware shipped with macOS 15.
+
+Fixes: 5bd2927aceba ("nvme-apple: Add initial Apple SoC NVMe driver")
+Signed-off-by: Sven Peter <sven@kernel.org>
+---
+ drivers/nvme/host/apple.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 1ea732c3df..78f89b5679 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -1583,7 +1583,8 @@ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ 	}
+ 
+ 	ret = nvme_init_ctrl(&anv->ctrl, anv->dev, &nvme_ctrl_ops,
+-			     NVME_QUIRK_SKIP_CID_GEN | NVME_QUIRK_IDENTIFY_CNS);
++			     NVME_QUIRK_SKIP_CID_GEN | NVME_QUIRK_IDENTIFY_CNS |
++			     NVME_QUIRK_ADMIN_PAGE_ALIGN);
+ 	if (ret) {
+ 		dev_err_probe(dev, ret, "Failed to initialize nvme_ctrl");
+ 		goto put_dev;
+-- 
+2.34.1
+

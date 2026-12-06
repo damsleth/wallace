@@ -1,0 +1,20 @@
+#!/bin/sh
+# Wait for asynchronous DockChannel tty registration, then start its getty.
+# ttydc0 on the 7.1 kernels, ttyDC0 on the Aurora 7.3 base.
+n=0
+dc=""
+while [ -z "$dc" ] && [ "$n" -lt 30 ]; do
+    for t in ttydc0 ttyDC0; do [ -c "/dev/$t" ] && { dc=$t; break; }; done
+    [ -n "$dc" ] && break
+    sleep 1
+    n=$((n + 1))
+done
+
+if [ -z "$dc" ]; then
+    echo "t6040-b0: ttydc0/ttyDC0 absent after ${n}s; retrying via init respawn" \
+        >/dev/console
+    exit 1
+fi
+
+exec /sbin/getty -L -n -l /usr/local/sbin/t6040-b0-autologin \
+    115200 "$dc" vt100

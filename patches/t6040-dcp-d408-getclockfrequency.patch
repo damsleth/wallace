@@ -1,0 +1,120 @@
+From 438a8bd3a7c3c3c15fd07a0fddfab95de499cf64 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 9 Nov 2026 12:24:55 +0100
+Subject: [PATCH] drm/apple: v26.6 desktop: answer D408 getClockFrequency per
+ index (J614s)
+
+The DCP firmware asks D408 getClockFrequency(service, index) for the disp0
+clock and gives up on its frequency table when the answer is 0 ("Giving up
+on frequencies"). On T6041 the DCP node had no clock, so the generic
+trampoline returned 0.
+
+macOS answers from the ADT: the service FourCC 'PROV' is disp0, and index
+n is disp0 clock-ids[n] looked up in arm-io clock-frequencies. On J614s
+that is 712000000 Hz for index 0 and 0 for index 1.
+
+Give the J614s DCP a fixed 712 MHz clock and answer D408 per index: the
+clock for PROV/0, 0 for any other index, and warn once for any other
+service. Log every request at dev_dbg to confirm the service ID.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ arch/arm64/boot/dts/apple/t6040-j614s.dts   | 19 ++++++++++
+ drivers/gpu/drm/apple/iomfb_v26_6_desktop.c | 40 +++++++++++++++++++--
+ 2 files changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/apple/t6040-j614s.dts b/arch/arm64/boot/dts/apple/t6040-j614s.dts
+index 02a559e9822a..926c85114f6f 100644
+--- a/arch/arm64/boot/dts/apple/t6040-j614s.dts
++++ b/arch/arm64/boot/dts/apple/t6040-j614s.dts
+@@ -120,3 +120,22 @@
+ &isp_dart2 {
+ 	status = "disabled";
+ };
++
++/*
++ * DCP D408 getClockFrequency(PROV, 0) asks for the disp0 clock. macOS answers
++ * from the ADT: disp0 clock-ids[0] = 0x178 -> arm-io clock-frequencies[0x78]
++ * = 712000000 on J614s. A fixed clock lets the existing clk_get_rate() path
++ * answer it; index 1 (0x1cc -> 0) is handled in the driver.
++ */
++/ {
++	clk_disp0: clock-disp0 {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <712000000>;
++		clock-output-names = "disp0";
++	};
++};
++
++&dcp {
++	clocks = <&clk_disp0>;
++};
+diff --git a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+index 68a3f4a0c899..a196da03580f 100644
+--- a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
++++ b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+@@ -168,6 +168,41 @@ struct dcp_unmap_buf_req_v26_6 {
+ } __packed;
+ static_assert(sizeof(struct dcp_unmap_buf_req_v26_6) == 24);
+ 
++/*
++ * D408 getClockFrequency(service, index). macOS looks up the ServiceRelay
++ * service by FourCC ('PROV' is the DCP's own disp0 device) and answers with
++ * the rate of the device's ADT clock-ids[index], or 0. The firmware asks for
++ * index 0 when disp0 has no minimum-frequency property. Index 0 is the DT
++ * clock; every other index reads 0 on J614s, as on macOS.
++ */
++struct dcp_get_clock_frequency_req_v26_6 {
++	__le32 service;
++	__le32 index;
++} __packed;
++
++#define DCP_SERVICE_PROV 0x50524f56 /* 'PROV' */
++
++static bool trampoline_get_frequency_v26_6(struct apple_dcp *dcp, int tag,
++					   void *out, void *in)
++{
++	const struct dcp_get_clock_frequency_req_v26_6 *req = in;
++	u32 service = le32_to_cpu(req->service);
++	u32 index = le32_to_cpu(req->index);
++	u64 rate = 0;
++
++	trace_iomfb_callback(dcp, tag, __func__);
++	dev_dbg(dcp->dev, "D408 getClockFrequency(%#x, %u)\n", service, index);
++	if (service != DCP_SERVICE_PROV)
++		dev_warn_once(dcp->dev,
++			      "D408: unexpected service %#x, index %u\n",
++			      service, index);
++	else if (index == 0)
++		rate = clk_get_rate(dcp->clk);
++
++	*(__le64 *)out = cpu_to_le64(rate);
++	return true;
++}
++
+ static bool trampoline_unmap_piodma_v26_6(struct apple_dcp *dcp, int tag,
+ 					  void *out, void *in)
+ {
+@@ -273,7 +308,7 @@ static const iomfb_cb_handler cb_handlers[IOMFB_MAX_CB] = {
+ 	[400] = trampoline_nop,
+ 	[401] = trampoline_get_uint_prop,
+ 	[406] = trampoline_nop, /* set_fx_prop: a property notification */
+-	[408] = trampoline_get_frequency,
++	[408] = trampoline_get_frequency_v26_6, /* getClockFrequency */
+ 	[411] = trampoline_map_reg,
+ 	[413] = trampoline_panel_dictionary_v26_6, /* sr_set_property_dict */
+ 	[414] = trampoline_sr_set_property_int,
+@@ -360,7 +395,8 @@ static const struct dcp_cb_min_v26_6_desktop cb_min[IOMFB_MAX_CB] = {
+ 	[401] = CB_MIN(sizeof(struct dcp_get_uint_prop_req),
+ 		       sizeof(struct dcp_get_uint_prop_resp)),
+ 	[406] = CB_MIN(0, 0),
+-	[408] = CB_MIN(0, sizeof(u64)),
++	[408] = CB_MIN(sizeof(struct dcp_get_clock_frequency_req_v26_6),
++		      sizeof(u64)),
+ 	[411] = CB_MIN(sizeof(struct DCP_FW_NAME(dcp_map_reg_req)),
+ 		       sizeof(struct DCP_FW_NAME(dcp_map_reg_resp))),
+ 	[413] = CB_MIN(0, sizeof(u8)),
+-- 
+2.56.0
+

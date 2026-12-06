@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 9 Nov 2026 00:17:57 +0000
+Subject: [PATCH] power: supply: macsmc-power: report charge_counter in uAh
+
+BAAC is a signed coulomb counter in milli-coulombs (mA*s). On T6040 w2,
+a 60 s BAAC delta of -18973 matched the integral of B0AC (-18727 mA*s)
+to 1.3 %. The driver passed it through raw, but the power-supply ABI
+defines charge_counter in uAh, so the value read 3.6 times too large.
+
+Convert mC to uAh as (mC / 18) * 5 + ((mC % 18) * 5) / 18,
+then clamp to int. Splitting the quotient and remainder avoids overflowing
+the signed 64-bit counter before the clamp and preserves rounding toward zero.
+
+Read only: no SMC write is added.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/power/supply/macsmc-power.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/macsmc-power.c b/drivers/power/supply/macsmc-power.c
+--- a/drivers/power/supply/macsmc-power.c
++++ b/drivers/power/supply/macsmc-power.c
+@@ -13,6 +13,7 @@
+ #include <linux/delay.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/limits.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/mfd/macsmc.h>
+ #include <linux/mutex.h>
+@@ -664,7 +665,14 @@ static int macsmc_battery_get_property(struct power_supply *psy,
+ 		break;
+ 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
+ 		ret = apple_smc_read_s64(power->smc, SMC_KEY(BAAC), &vs64);
+-		val->intval = vs64;
++		/*
++		 * BAAC is a signed coulomb counter in milli-coulombs (mA*s);
++		 * the power-supply ABI wants uAh. 1 uAh = 3.6 mC.
++		 */
++		if (!ret)
++			val->intval = clamp_val(div_s64(vs64, 18) * 5 +
++						div_s64((vs64 % 18) * 5, 18),
++						INT_MIN, INT_MAX);
+ 		break;
+ 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+ 		ret = apple_smc_read_u16(power->smc, SMC_KEY(B0CT), &vu16);
+-- 
+2.43.0
+

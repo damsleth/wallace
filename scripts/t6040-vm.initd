@@ -1,0 +1,80 @@
+#!/sbin/openrc-run
+# Installed as /etc/init.d/wallace-vm by scripts/t6040-build-nvmeroot-image.sh.
+# The Mac-side VM (disk, run.sh, host-status.sh) and its rules: ~/vm/AGENTS.md.
+# The bind-mounted /etc files reset at every VM boot; edit the real ones as AGENTS.md says.
+# QEMU branch for the Wallace root. Runs in sysinit; does nothing on the M4
+# (device-tree compatible apple,j614s). Under QEMU's virt machine
+# (linux,dummy-virt) it changes only runtime state, nothing on disk:
+#   - /run/wallace-vm exists, so other scripts can test for the VM
+#   - ttydc0 -> ttyAMA0, so the inittab ttydc0 shells use the QEMU serial port
+#   - loads the virtio/USB drivers linux-virt builds as modules (virtio_console
+#     carries the clipboard agent channel; spice-vdagent itself is VM-only)
+#   - bind-mounts VM versions of /etc/hostname (wallace-vm),
+#     /etc/network/interfaces (eth0 DHCP, no wlan0) and /etc/i3status.conf
+#   - puts a tmpfs over /sys/class/power_supply with macsmc-battery/macsmc-ac
+#     files fed from the host's battery and network (host-status.sh via the
+#     guestfwd at 10.0.2.100:80 set by the Mac-side ~/vm/run.sh), so the
+#     unchanged i3status read_file blocks work
+description="QEMU VM branch: console, drivers, hostname, network, host battery/Wi-Fi"
+
+V=/run/wallace-vm
+PS=/sys/class/power_supply
+HOST=10.0.2.100
+
+depend() {
+	need sysfs devfs
+	before hostname networking
+}
+
+is_qemu() {
+	tr '\0' '\n' < /sys/firmware/devicetree/base/compatible 2>/dev/null | grep -qx 'linux,dummy-virt'
+}
+
+bind() { # bind <generated file> <target>
+	[ -e "$2" ] || return 0
+	mount --bind "$1" "$2"
+}
+
+poll_host() {
+	while :; do
+		nc -w 5 "$HOST" 80 </dev/null 2>/dev/null > "$V/host.txt.new" \
+			&& [ -s "$V/host.txt.new" ] && mv "$V/host.txt.new" "$V/host.txt"
+		[ -f "$V/host.txt" ] && while IFS='=' read -r k v; do
+			case "$k" in
+				bat) echo "$v" > "$PS/macsmc-battery/capacity" ;;
+				status) echo "$v" > "$PS/macsmc-battery/status" ;;
+				ac) echo "$v" > "$PS/macsmc-ac/online" ;;
+				wifi) echo "$v" > "$V/wifi" ;;
+			esac
+		done < "$V/host.txt"
+		sleep 30
+	done
+}
+
+start() {
+	is_qemu || return 0
+	ebegin "QEMU detected: VM branch"
+	mkdir -p "$V"
+	[ -e /dev/ttyAMA0 ] && [ ! -e /dev/ttydc0 ] && ln -s ttyAMA0 /dev/ttydc0
+	modprobe -a virtio_console virtio_gpu virtio_net xhci_pci usbhid hid_generic evdev 2>/dev/null
+
+	echo wallace-vm > "$V/hostname"
+	printf 'auto lo\niface lo inet loopback\n\nauto eth0\niface eth0 inet dhcp\n' > "$V/interfaces"
+	sed 's/^order += "wireless wlan0"/order += "read_file vmwifi"/' /etc/i3status.conf > "$V/i3status.conf" 2>/dev/null
+	printf '\nread_file vmwifi {\n    path = "%s/wifi"\n    format = "W: %%content"\n    format_bad = "W: ?"\n}\n' "$V" >> "$V/i3status.conf"
+	bind "$V/hostname" /etc/hostname
+	bind "$V/interfaces" /etc/network/interfaces
+	bind "$V/i3status.conf" /etc/i3status.conf
+
+	mount -t tmpfs -o mode=0755 vm-power "$PS"
+	mkdir -p "$PS/macsmc-battery" "$PS/macsmc-ac"
+	echo '?' > "$V/wifi"
+	(poll_host) </dev/null >/dev/null 2>&1 &
+	echo $! > "$V/poll.pid"
+	eend 0
+}
+
+stop() {
+	[ -f "$V/poll.pid" ] && kill "$(cat "$V/poll.pid")" 2>/dev/null
+	return 0
+}

@@ -1,0 +1,27 @@
+/* Wallace waybar style (ticket 5051), installed as /etc/xdg/waybar/style.css. */
+* {
+    font-family: "Noto Sans", "Symbols Nerd Font", sans-serif;
+    font-size: 13px;
+    min-height: 0;
+}
+window#waybar {
+    background: rgba(24, 24, 28, 0.92);
+    color: #e6e6e6;
+}
+#workspaces button {
+    padding: 0 6px;
+    color: #a0a0a0;
+    border-radius: 0;
+}
+#workspaces button.focused,
+#workspaces button.active {
+    color: #ffffff;
+    box-shadow: inset 0 -2px #7fc8ff;
+}
+#clock, #wireplumber, #network, #bluetooth, #backlight,
+#power-profiles-daemon, #battery, #tray, #window {
+    padding: 0 8px;
+}
+#battery.warning:not(.charging) { color: #ffc87f; }
+#battery.critical:not(.charging) { color: #ff6b6b; }
+#wireplumber.muted, #network.disconnected { color: #808080; }

@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace profile 3 on the Aurora 7.3 base (STAGING, compile-only): profile 2 + headphone jack through the AOP.
+ * There is no jack-only DT; the jack
+ * component is created inside the speaker component's register(), so aop_audio keeps its spkr/sense/cout/cin DMAs
+ * and both ADMACs, while the speaker card and the six amps (i2c1/i2c3, Aurora's j614s.dts) stay DISABLED.
+ * Every J614s value matches our ADT (i2c2 0x429018000 IRQ 1577, CS42L84 @0x4b, IRQ AP gpio0 106, reset nub-gpio 58).
+ * Needs an m1n1 with Aurora aaf9fe96 (AOP firmware memory-region + iommu-addresses), else aop.rs check_fw_regions
+ * fails. Starting the AOP is a rig action with CJ present. Build with t6040-kbuild-aurora.sh AURORA_PROFILE=3.
+ */
+
+#include "t6040-j614s-wallace-p2.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace profile 3 staging: AOP jack audio, speakers off, USB3 off]";
+};
+
+&aop { status = "okay"; };
+&aop_mbox { status = "okay"; };
+&aop_dart { status = "okay"; };
+&admac0 { status = "okay"; };
+&admac1 { status = "okay"; };
+&pinctrl_nub { status = "okay"; };
+&i2c2 { status = "okay"; };
+&sound_jack { status = "okay"; };
+/* i2c1 and i2c3 (the six SN012776 amps) stay disabled from profile 1; &sound (speakers) stays disabled (Aurora). */

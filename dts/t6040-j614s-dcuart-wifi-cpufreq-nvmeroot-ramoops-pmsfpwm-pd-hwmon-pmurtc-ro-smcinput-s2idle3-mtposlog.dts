@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * 5036 option D: the 2g DT (s2idle3) plus a persistent MTP oslog
+ * carve-out. Needs kbuild T6040_MTP_OSLOG_CARVEOUT=1 (patches/t6040-mtp-oslog-carveout.patch). Without that
+ * patch the node only reserves 32 KiB of RAM and the IOMMU core maps it at the fixed IOVA, so behaviour is
+ * otherwise unchanged.
+ *
+ * PHYS 0x10400000000: 1 GiB-aligned bank-2 System RAM, free in the Arch daily's /proc/iomem.
+ *   It lies outside every /memreserve/ and reserved-memory range
+ *   and 4 GiB above ramoops.
+ * IOVA 0x10000004000: dart-mtp's ADT vm-base, where macOS puts MTP IOVAs.
+ * reserved-memory is 2/2 cells. iommu-addresses names the CLIENT (&mtp_hid), not the DART:
+ *   of_iommu_get_resv_regions compares the phandle with dev->of_node.
+ * First run: a chainload, never an enrolled object (CJ's go).
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd-hwmon-pmurtc-ro-smcinput-s2idle3.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon, PMU SPMI + SMC RTC read-only, SMC lid/power input, s2idle v3: ANS domains always-on, kbd wake off by default, MTP oslog carve-out]";
+
+	reserved-memory {
+		mtp_oslog: mtp-oslog@10400000000 {
+			reg = <0x104 0x00000000 0x0 0x8000>;	/* 0x6000 asked, 16K pages */
+			iommu-addresses = <&mtp_hid 0x100 0x00004000 0x0 0x8000>;
+			no-map;
+		};
+	};
+};
+
+&mtp_hid {
+	memory-region = <&mtp_oslog>;
+	memory-region-names = "oslog";
+};

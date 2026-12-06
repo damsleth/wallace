@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 5064 stage 1 object DT: the 2023 DT (w4: daily-sleep + &cpuidle) plus Aurora's thermal zones re-added
+ * (the base overlay deletes them) with the conservative stage-1 values of t6040-j614s-wallace-thermal-zones.dtsi.
+ * One variable against 2023: the thermal zones. Re-including t6040-gpu-thermal.dtsi also re-states the GPU OPP
+ * tables and the smc_hwmon temperature channels, unchanged (the overlay edits neither).
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-cpuidle.dts"
+#include "t6040-gpu-thermal.dtsi"
+#include "t6040-j614s-wallace-thermal-zones.dtsi"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily + pmp-gfx sleep claim + cpuidle + thermal zones stage 1]";
+};

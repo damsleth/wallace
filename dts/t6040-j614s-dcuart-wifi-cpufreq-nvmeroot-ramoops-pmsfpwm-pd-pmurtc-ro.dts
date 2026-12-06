@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * PMU SPMI bus + SMC RTC, READ-ONLY first run.
+ * The bundle daily DT (c98e66fe) plus: nub_spmi0 (spmi@509014000) and its abbey PMU nvmem provider pmic@e
+ * enabled, smc_rtc enabled, smc_reboot still disabled. "read-only" on pmic@e makes the nvmem core refuse
+ * every cell write (rtc set_time, CONFIG_RTC_SYSTOHC's 11-minute NTP write, hwclock -w, smc-reboot cells),
+ * so the PMU sees SPMI reads only. SPMI_SAFETY.md Entry 2. The committed DTB for the first run is derived
+ * from c98e66fe by scripts/t6040-dtb-pmu-rtc-ro.sh (b6bb90d8); this DTS is the equivalent source for kbuild.
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, PMU SPMI + SMC RTC read-only]";
+};
+
+&nub_spmi0 {
+	status = "okay";
+};
+
+&pmu1 {
+	read-only;
+};
+
+&smc_rtc {
+	status = "okay";
+};
+
+&smc_reboot {
+	status = "disabled";
+};

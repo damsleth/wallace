@@ -1,0 +1,52 @@
+#!/bin/sh
+# Keyboard backlight keys for the J614s (M4 Pro).
+# The internal keyboard (Apple DockChannel Keyboard) has no KEY_KBDILLUM* key, so
+# the plain F5/F6 keys are used: in the default media mode F5 sends KEY_MICMUTE
+# (248, confirmed 2026-11-01) and F6 sends KEY_SLEEP (142, confirmed
+# 2026-11-01). F5 steps the backlight down, F6 steps it up.
+# BusyBox sh only: reads struct input_event (24 bytes on aarch64) with dd and od.
+# It does not grab the device, so X and the console still see every key.
+# Installed to /usr/local/sbin/t6040-kbd-backlight-keys by /init from the
+# initramfs and started by a ::once: line in scripts/t6040-sdroot-inittab.
+set -u
+DEV=${DEV:-/dev/input/event1}
+# kbd_backlight on the 7.1 kernels, apple::kbd_backlight on the Aurora 7.3 base.
+if [ -z "${LED:-}" ]; then
+    LED=/sys/class/leds/kbd_backlight/brightness
+    [ -e "$LED" ] || LED=/sys/class/leds/apple::kbd_backlight/brightness
+fi
+KEY_DOWN=${KEY_DOWN:-248}
+KEY_UP=${KEY_UP:-142}
+LOG=${LOG:-/var/log/wallace-kbdbl.log}
+LEVELS="0 4 8 16 32 64 128 255"
+
+# Started from inittab at boot: wait for udev/the LED driver instead of giving up.
+n=0
+while { [ ! -r "$DEV" ] || [ ! -w "$LED" ]; } && [ "$n" -lt 60 ]; do sleep 1; n=$((n + 1)); done
+[ -r "$DEV" ] || { echo "no $DEV" >>"$LOG"; exit 1; }
+[ -w "$LED" ] || { echo "no $LED" >>"$LOG"; exit 1; }
+
+step() { # $1 = up|down
+    cur=$(cat "$LED")
+    new=$cur
+    if [ "$1" = up ]; then
+        for l in $LEVELS; do [ "$l" -gt "$cur" ] && { new=$l; break; }; done
+    else
+        for l in $LEVELS; do [ "$l" -lt "$cur" ] && new=$l; done
+    fi
+    [ "$new" != "$cur" ] && echo "$new" >"$LED"
+}
+
+exec 3<"$DEV"
+echo "--- start $DEV down=$KEY_DOWN up=$KEY_UP" >>"$LOG"
+while :; do
+    set -- $(dd bs=24 count=1 <&3 2>/dev/null | od -An -tu2 -v)
+    [ "$#" -ge 12 ] || { echo "device closed or short read" >>"$LOG"; exit 1; }
+    # words 9,10,11 = type, code, value (low half); 1 = press, 2 = autorepeat
+    [ "$9" = 1 ] || continue
+    [ "${11}" = 1 ] || [ "${11}" = 2 ] || continue
+    case "${10}" in
+        "$KEY_DOWN") step down ;;
+        "$KEY_UP") step up ;;
+    esac
+done

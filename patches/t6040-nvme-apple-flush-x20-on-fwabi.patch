@@ -1,0 +1,46 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] nvme: apple: optional macOS kext-side Flush encoding on top of fwabi series
+
+Applies after patches/nvme-fwabi (which already sends data-less commands
+with TCB dma_flags 0 and opcode 0). flush_tcb (module parameter, 0644,
+default 0 = unchanged) = 0x20 makes a data-less Flush carry TCB dma_flags 0x20
+and SQE CDW0 bit 13, a speculative encoding.
+Speculative: under the SPTM the kext entry is probably not the hardware TCB.
+Ticket 5023. /sys/module/nvme_apple/parameters/flush_tcb.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -329,6 +329,11 @@ static void apple_nvme_submit_cmd_t8015(struct apple_nvme_queue *q,
+ }
+ 
+ 
++/* T6040 ticket 5023: 0 = upstream encoding (default), 0x20 = macOS kext-side, speculative. */
++static unsigned int flush_tcb;
++module_param(flush_tcb, uint, 0644);
++MODULE_PARM_DESC(flush_tcb, "T6040: data-less Flush TCB dma_flags (0 default, 0x20 speculative)");
++
+ static void apple_nvme_submit_cmd_t8103(struct apple_nvme_queue *q,
+ 				  struct nvme_command *cmd)
+ {
+@@ -342,9 +347,17 @@ static void apple_nvme_submit_cmd_t8103(struct apple_nvme_queue *q,
+ 	tcb->length = cmd->rw.length;
+ 	tcb->command_id = tag;
+ 
+-	if (!cmd->common.dptr.prp1)
++	if (!cmd->common.dptr.prp1) {
+ 		tcb->dma_flags = 0;
+-	else if (nvme_is_write(cmd))
++		/*
++		 * T6040 ticket 5023: flush_tcb = 0x20 tries the macOS kext-side
++		 * Flush encoding (TCB 0x20 + SQE CDW0 bit 13) instead.
++		 */
++		if (cmd->common.opcode == nvme_cmd_flush && (flush_tcb & 0x20)) {
++			cmd->common.flags |= 0x20;
++			tcb->dma_flags = 0x20;
++		}
++	} else if (nvme_is_write(cmd))
+ 		tcb->dma_flags = APPLE_ANS_TCB_DMA_TO_DEVICE;
+ 	else
+ 		tcb->dma_flags = APPLE_ANS_TCB_DMA_FROM_DEVICE;

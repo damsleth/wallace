@@ -1,0 +1,17 @@
+#!/bin/sh
+# Lock the niri session with swaylock (tickets 5051, 5062), but only when the session user
+# has a usable password. cj starts without one (sudo needs none; set it with wallace-passwd),
+# and swaylock unlocks through PAM, so locking without a password would leave no way back
+# into the session except killing swaylock over ssh. Without a password this warns and
+# does nothing.
+# Installed as /usr/local/bin/wallace-lock by scripts/t6040-build-root.arch.guest.sh.
+u=$(id -un)
+# passwd -S needs root for the shadow file; cj has passwordless sudo (Wallace, 2026-11-08).
+st=$({ passwd -S "$u" 2>/dev/null || sudo -n passwd -S "$u" 2>/dev/null; } | awk '{print $2}')
+if [ "$st" = P ]; then
+    pgrep -x swaylock >/dev/null || exec swaylock -f -c 202020
+    exit 0
+fi
+logger -t wallace-lock "not locking: $u has no usable password (passwd -S: ${st:-unknown}); set one with wallace-passwd to enable the lock"
+command -v notify-send >/dev/null && notify-send -u low "Screen not locked" "$u has no password. Run wallace-passwd to enable locking."
+exit 0

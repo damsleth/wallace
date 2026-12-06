@@ -1,0 +1,232 @@
+From 9ba1fa1bfb1429ab583942e59e89a5a6a690cf41 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Fri, 6 Nov 2026 02:01:12 +0100
+Subject: [PATCH] smp: re-park entry so an OS can hand a secondary back
+ (cpu_die)
+
+Publish apple,m1n1-repark-addr on every CPU node next to cpu-release-addr.
+smp_repark_entry (start.S) is where an OS sends a secondary it is done
+with: entered at EL2 with the MMU off from whatever HCR_EL2 the OS left
+(an nVHE kernel comes back with E2H=0), it restores m1n1's HCR_EL2 and
+FP before any C, finds this CPU's spin_table slot by MPIDR among the
+started slots, and runs on that slot's reserved stack. It never uses
+_reset_stack or target_cpu, which belong to the last started CPU. An
+unknown CPU (the boot CPU has no started slot) parks in WFE and touches
+nothing.
+
+smp_repark_c restores VBAR/HCR/timers via exception_initialize, sets
+target = 0 and flag = 1 (the "parked" value), and waits in WFE for a new
+target exactly as a first-time parked CPU does. No UART, printf or AIC:
+the OS owns them. Re-release uses the unchanged cpu-release-addr, so a
+kexec'd kernel picks the CPUs up the normal way.
+
+Layout constants the stub hard-codes are checked with _Static_assert.
+Wallace ticket 5040.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ src/kboot.c | 16 +++++++++++++--
+ src/smp.c   | 48 +++++++++++++++++++++++++++++++++++++++++++-
+ src/smp.h   |  2 ++
+ src/start.S | 57 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 120 insertions(+), 3 deletions(-)
+
+diff --git a/src/kboot.c b/src/kboot.c
+index e027de58..c9ea2275 100644
+--- a/src/kboot.c
++++ b/src/kboot.c
+@@ -568,8 +568,16 @@ static int dt_set_cpus(void)
+ 
+         u64 dt_mpidr = fdt64_ld(prop);
+ 
+-        if (dt_mpidr == (mrs(MPIDR_EL1) & 0xFFFFFF))
++        if (dt_mpidr == (mrs(MPIDR_EL1) & 0xFFFFFF)) {
++            /*
++             * The boot CPU gets the property too: Linux decides whether
++             * secondaries can die from the ops of the CPU it runs on. The
++             * boot CPU itself has no started slot; Linux must not offline it.
++             */
++            if (fdt_setprop_u64(dt, node, "apple,m1n1-repark-addr", (u64)smp_repark_entry))
++                bail_cleanup("FDT: couldn't set apple,m1n1-repark-addr property\n");
+             goto next_cpu;
++        }
+ 
+         if (!smp_is_alive(cpu)) {
+             printf("FDT: CPU %d is not alive, disabling...\n", cpu);
+@@ -599,7 +607,11 @@ static int dt_set_cpus(void)
+         if (fdt_setprop_inplace_u64(dt, node, "cpu-release-addr", release_addr))
+             bail_cleanup("FDT: couldn't set cpu-release-addr property\n");
+ 
+-        printf("FDT: CPU %d MPIDR=0x%lx release-addr=0x%lx\n", cpu, mpidr, release_addr);
++        if (fdt_setprop_u64(dt, node, "apple,m1n1-repark-addr", (u64)smp_repark_entry))
++            bail_cleanup("FDT: couldn't set apple,m1n1-repark-addr property\n");
++
++        printf("FDT: CPU %d MPIDR=0x%lx release-addr=0x%lx repark=0x%lx\n", cpu, mpidr, release_addr,
++               (u64)smp_repark_entry);
+ 
+     next_cpu:
+         cpu++;
+diff --git a/src/smp.c b/src/smp.c
+index ded5ad5e..7e29eeb0 100644
+--- a/src/smp.c
++++ b/src/smp.c
+@@ -5,6 +5,7 @@
+ #include "aic.h"
+ #include "aic_regs.h"
+ #include "cpu_regs.h"
++#include "exception.h"
+ #include "malloc.h"
+ #include "memory.h"
+ #include "pmgr.h"
+@@ -35,6 +36,13 @@ struct spin_table {
+     u64 retval;
+ };
+ 
++/* smp_repark_entry (start.S) hard-codes this layout and these constants. */
++_Static_assert(sizeof(struct spin_table) == 64, "repark: spin_table stride");
++_Static_assert(__builtin_offsetof(struct spin_table, mpidr) == 0, "repark: mpidr offset");
++_Static_assert(__builtin_offsetof(struct spin_table, flag) == 8, "repark: flag offset");
++_Static_assert(MAX_CPUS == 24, "repark: MAX_CPUS");
++_Static_assert(SECONDARY_STACK_SIZE == 0x10000, "repark: SECONDARY_STACK_SIZE");
++
+ void *_reset_stack;
+ void *_reset_stack_el1;
+ 
+@@ -49,7 +57,7 @@ static bool wfe_mode = false;
+ 
+ static int target_cpu;
+ static int cpu_nodes[MAX_CPUS];
+-static struct spin_table spin_table[MAX_CPUS];
++struct spin_table spin_table[MAX_CPUS]; /* also read by smp_repark_entry (start.S) */
+ static u64 pmgr_reg;
+ static u64 cpu_start_off;
+ 
+@@ -105,6 +113,44 @@ void smp_secondary_entry(void)
+     }
+ }
+ 
++/*
++ * Re-park: the C half of smp_repark_entry (start.S). A secondary that the OS
++ * handed back (Linux cpu_die) lands here at EL2 with the MMU off, on its own
++ * reserved stack, with HCR_EL2 and FP already restored by the stub. No UART,
++ * printf or AIC: the OS owns those now. Acknowledge with flag = 1 (the value a
++ * freshly started, parked CPU has), then wait for a new target exactly like
++ * smp_secondary_entry does in WFE mode. The OS re-releases the CPU through the
++ * unchanged cpu-release-addr (&spin_table[index].target).
++ */
++void smp_repark_c(int index)
++{
++    struct spin_table *me = &spin_table[index];
++
++    msr(TPIDR_EL2, index);
++    exception_initialize();
++
++    me->target = 0;
++    sysop("dmb sy");
++    me->flag = 1;
++    sysop("dmb sy");
++
++    while (1) {
++        u64 target;
++        while (!(target = me->target)) {
++            sysop("wfe");
++            sysop("isb");
++        }
++        sysop("dmb sy");
++        me->flag++;
++        sysop("dmb sy");
++        me->retval = ((u64 (*)(u64 a, u64 b, u64 c, u64 d))target)(me->args[0], me->args[1],
++                                                                   me->args[2], me->args[3]);
++        sysop("dmb sy");
++        me->target = 0;
++        sysop("dmb sy");
++    }
++}
++
+ void smp_secondary_prep_el3(void)
+ {
+     msr(TPIDR_EL3, target_cpu);
+diff --git a/src/smp.h b/src/smp.h
+index 02969786..27a565e4 100644
+--- a/src/smp.h
++++ b/src/smp.h
+@@ -31,6 +31,8 @@ u64 smp_wait(int cpu);
+ bool smp_is_alive(int cpu);
+ uint64_t smp_get_mpidr(int cpu);
+ u64 smp_get_release_addr(int cpu);
++void smp_repark_entry(void);
++void smp_repark_c(int index);
+ void smp_set_wfe_mode(bool new_mode);
+ void smp_send_ipi(int cpu);
+ 
+diff --git a/src/start.S b/src/start.S
+index aa11e18b..ed531c2a 100644
+--- a/src/start.S
++++ b/src/start.S
+@@ -193,6 +193,63 @@ el3_eret_to_el1:
+ 
+     eret
+ 
++/*
++ * smp_repark_entry: where an OS sends a secondary it is done with (Linux
++ * cpu_die), published per CPU as the FDT property apple,m1n1-repark-addr.
++ * Entered at EL2, MMU and D-cache off, from any HCR_EL2 the OS left (an nVHE
++ * kernel returns with E2H=0). Restores m1n1's HCR_EL2 (the value
++ * exception_initialize() sets; needed before any EL12/EL02 register access) and
++ * FP, finds this CPU's spin_table slot by MPIDR among started slots (flag !=
++ * 0), and switches to that slot's reserved stack. It never uses _reset_stack
++ * or target_cpu (globals of the last started CPU). An unknown CPU (e.g. the
++ * boot CPU, which has no started slot) parks in WFE and touches nothing.
++ * Layout constants are checked by _Static_assert in smp.c.
++ */
++.globl smp_repark_entry
++.type smp_repark_entry, @function
++.balign 4
++smp_repark_entry:
++    msr daifset, #0xf
++    ldr x0, =0x32488000038
++    msr hcr_el2, x0
++    isb
++    mrs x0, cpacr_el1           // CPTR_EL2 in the E2H=1 layout
++    orr x0, x0, #(3 << 20)      // FPEN: no FP/SIMD traps
++    msr cpacr_el1, x0
++    isb
++
++    mrs x1, mpidr_el1
++    and x1, x1, #0xffffff
++    adrp x2, spin_table
++    add x2, x2, :lo12:spin_table
++    mov x3, #0
++1:
++    cmp x3, #24                 // MAX_CPUS
++    b.ge 3f
++    ldr x4, [x2, #8]            // flag: 0 = never started
++    cbz x4, 2f
++    ldr x4, [x2]                // mpidr
++    cmp x4, x1
++    b.eq 4f
++2:
++    add x2, x2, #64             // sizeof(struct spin_table)
++    add x3, x3, #1
++    b 1b
++3:
++    wfe
++    b 3b
++4:
++    adrp x5, secondary_stacks
++    add x5, x5, :lo12:secondary_stacks
++    ldr x5, [x5, x3, lsl #3]
++    cbz x5, 3b
++    mov x6, #0x10000            // SECONDARY_STACK_SIZE
++    add sp, x5, x6
++    mov x0, x3
++    bl smp_repark_c
++    b 3b
++.ltorg
++
+ .globl debug_putc
+ .type debug_putc, @function
+ debug_putc:
+-- 
+2.56.0
+

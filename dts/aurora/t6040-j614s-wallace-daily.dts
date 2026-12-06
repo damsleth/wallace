@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 7.3 daily (tickets 2009/2010), on Aurora ce759008 + Wallace carries:
+ * - profile 3: AOP headphone jack, speakers and the six amps off, USB3 (atcphy/dwc3) off (2016 pending);
+ * - GPU: PMP, PMC/CLPC, GPU and its mailbox as in the -gpu test chain (CJ extended the PMP/PMC exception to this
+ *   daily on 2026-11-08); MCC and DCP stay off (display on simpledrm);
+ * - trackpad AFE reset through SMC key gp1c (CJ's exception):
+ *   restores Aurora's apple,afe-smc, which the base overlay deletes.
+ * SD and the NVMe always-on set come from Aurora's j614s.dts; &cpuidle stays disabled (Aurora's register-saving WFI
+ * is the proven idle); nub_spmi_a1 stays disabled until the PD experiment (sn201202x.bind gate, 2012/305).
+ * Needs m1n1 1fca4b30 or later (dart-aop DAPF), else the AOP firmware faults (2003).
+ */
+
+#include "t6040-j614s-wallace-p3.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily: Aurora ce759008 base, GPU, AOP jack, DCP off]";
+
+	aliases {
+		pmp = &pmp;
+	};
+};
+
+&pmp { status = "okay"; };
+&pmp_mbox { status = "okay"; };
+&pmp_dart { status = "okay"; };
+&pmp_report { status = "okay"; };
+&pmc { status = "okay"; };
+&agx_mbox { status = "okay"; };
+&gpu { status = "okay"; };
+
+&mtp_hid {
+	apple,afe-smc = <&smc>;
+};

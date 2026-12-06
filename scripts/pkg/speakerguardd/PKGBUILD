@@ -1,0 +1,103 @@
+# Wallace (ticket 5056, CJ option B, offline groundwork): speakerguardd v2 from aurora-silicon/speakerguardd branch
+# v2, pinned by commit and tarball sha256. The protection engine for the J614s speakers on the Wallace 7.3 kernel,
+# whose macaudio exposes the v2 "Speaker Protection" lease (evidence/2026-11-09-t6040-5056-speakers.md, Option B).
+#
+# PACKAGE ONLY. Not in the root build's PKGS, and nothing here enables a unit: its self-check powers the amps
+# (silent stream) and toggles VSENSE/ISENSE, which is option C and needs CJ. Its fleet gate (speakerguardd-gate,
+# the ExecCondition of every unit) also keeps it off until the board qualifies.
+#
+# The Mac's tuning bundle (macOS /System/Library/Audio/Tunings/AID34 plus per-unit calibration) is NOT part of this
+# package: it is collected on the machine from its own macOS and never committed (AGENTS rule 6).
+
+pkgname=speakerguardd
+_commit=ee37e5cfbedabb994f745fb0c7f504aa588ff8e7  # aurora-silicon/speakerguardd v2 (PR #110 merge), 2026-11-08
+pkgver=1.0.0alpha1.r20261108.gee37e5cf
+pkgrel=1
+pkgdesc="Speaker protection with macOS's protection units (spp3 for the J6xx MacBook Pro), v2 alpha (Wallace build)"
+url="https://github.com/aurora-silicon/speakerguardd"
+arch=(aarch64)
+license=(MIT)
+makedepends=(cargo rust)
+# Python scripts use only the standard library; they call amixer/aplay/arecord, pw-cli, systemctl, loginctl.
+# PipeWire's filter-chain needs lilv to host the sgv2 LV2 plugin.
+depends=(glibc gcc-libs python alsa-utils pipewire wireplumber lilv systemd)
+# The legacy 0.1 daemon installs the same binary name.
+conflicts=('speakerguardd<1')
+options=(!lto)  # the workspace profile sets thin LTO itself
+source=("speakerguardd-$_commit.tar.gz::https://github.com/aurora-silicon/speakerguardd/archive/$_commit.tar.gz")
+sha256sums=('5172a3ef5fcaac341f59abcb1e227084789b2951bcea861dfc286b71b0024e32')
+
+prepare() {
+  cd speakerguardd-$_commit
+  # Arch Rust packaging: fetch the locked dependencies up front, build offline afterwards.
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd speakerguardd-$_commit
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  # Native glibc build (the upstream .cargo/config.toml only configures the musl target, which we do not use).
+  # The release profile (codegen-units 1, thin LTO, panic=abort) comes from the workspace.
+  cargo build --frozen --release -p sgv2-supervisor -p aurora-speaker-tuning -p sgv2-lv2
+}
+
+check() {
+  cd speakerguardd-$_commit
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace --release
+  # The session scripts' checks, exactly as upstream CI runs them (.github/workflows/v2.yml, job "session"):
+  # stdlib only, no hardware, no ALSA, no PipeWire.
+  python3 -I packaging/session/gen.py --check
+  python3 -I packaging/session/test_wiring.py
+  python3 -I packaging/session/test_session.py
+  python3 -I packaging/session/test_provision.py
+}
+
+package() {
+  cd speakerguardd-$_commit
+  local t=target/release lx=usr/libexec/speakerguardd
+
+  install -Dm755 "$t/speakerguardd"         "$pkgdir/usr/bin/speakerguardd"
+  install -Dm755 "$t/aurora-speaker-tuning" "$pkgdir/usr/bin/aurora-speaker-tuning"
+
+  # LV2 bundle: the binary and both Turtle files together (packaging/pipewire/README.md).
+  install -Dm755 "$t/libsgv2_lv2.so" "$pkgdir/usr/lib/lv2/sgv2.lv2/libsgv2_lv2.so"
+  install -Dm644 crates/sgv2-lv2/lv2/sgv2.lv2/manifest.ttl "$pkgdir/usr/lib/lv2/sgv2.lv2/manifest.ttl"
+  install -Dm644 crates/sgv2-lv2/lv2/sgv2.lv2/sgv2.ttl     "$pkgdir/usr/lib/lv2/sgv2.lv2/sgv2.ttl"
+
+  # Session tooling: the units call these from /usr/libexec/speakerguardd; they import gen.py and wiring.py
+  # from their own directory.
+  local s
+  for s in speakerguardd-gate speakerguardd-provision speakerguardd-selfcheck speakerguardd-session; do
+    install -Dm755 "packaging/session/$s" "$pkgdir/$lx/$s"
+  done
+  install -Dm644 packaging/session/gen.py    "$pkgdir/$lx/gen.py"
+  install -Dm644 packaging/session/wiring.py "$pkgdir/$lx/wiring.py"
+  install -d "$pkgdir/$lx/fixtures"
+  install -m644 packaging/session/fixtures/*.json "$pkgdir/$lx/fixtures/"
+  install -Dm644 packaging/session/gate.json "$pkgdir/usr/share/speakerguardd/gate.json"
+
+  # Static PipeWire graphs (the generator writes the live ones into /run/speakerguardd-graph at boot).
+  install -d "$pkgdir/usr/share/speakerguardd/pipewire"
+  install -m644 packaging/pipewire/*.conf "$pkgdir/usr/share/speakerguardd/pipewire/"
+
+  # systemd: system units, and the two per-user units (ConditionUser=!root, WantedBy=pipewire.service).
+  # Installed, NOT enabled: no preset, no .install hook, no symlinks.
+  local u
+  for u in speakerguardd speakerguardd-provision speakerguardd-selfcheck speakerguardd-switchtest \
+           speakerguardd-sleep speakerguardd-seat; do
+    install -Dm644 "packaging/systemd/$u.service" "$pkgdir/usr/lib/systemd/system/$u.service"
+  done
+  install -Dm644 packaging/systemd/speakerguardd-seat.path "$pkgdir/usr/lib/systemd/system/speakerguardd-seat.path"
+  for u in speakerguardd-graph speakerguardd-session; do
+    install -Dm644 "packaging/systemd/$u.service" "$pkgdir/usr/lib/systemd/user/$u.service"
+  done
+
+  install -Dm644 packaging/etc/speakerguardd.conf.example "$pkgdir/usr/share/doc/speakerguardd/speakerguardd.conf.example"
+  install -Dm644 README.md      "$pkgdir/usr/share/doc/speakerguardd/README.md"
+  install -Dm644 docs/NEW-PLATFORM.md "$pkgdir/usr/share/doc/speakerguardd/NEW-PLATFORM.md"
+  install -Dm644 LICENSE        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 crates/aurora-speaker-tuning/LICENSE-aurora-audio-dsp \
+                 "$pkgdir/usr/share/licenses/$pkgname/LICENSE-aurora-audio-dsp"
+}

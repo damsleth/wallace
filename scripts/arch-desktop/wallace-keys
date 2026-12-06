@@ -1,0 +1,52 @@
+#!/bin/sh
+# Laptop keys for the niri session (ticket 5062), called from the binds in config.kdl.
+#   wallace-keys bright up|down     panel backlight (class backlight; none until 5043 lands)
+#   wallace-keys kbd up|down        keyboard backlight (LED kbd_backlight / apple::kbd_backlight)
+#   wallace-keys vol up|down|mute   default PipeWire sink via wpctl (capped at 100 %)
+#   wallace-keys mic toggle         default PipeWire source mute
+# A missing device or tool gives a desktop notice and a journal line, never a silent no-op.
+# Installed as /usr/local/bin/wallace-keys by scripts/t6040-build-root.arch.guest.sh.
+set -u
+note() {
+    logger -t wallace-keys "$*"
+    command -v notify-send >/dev/null && notify-send -u low -t 2000 "wallace-keys" "$*"
+}
+what=${1:-}; dir=${2:-}
+
+case "$what" in
+bright)
+    dev=$(ls /sys/class/backlight 2>/dev/null | head -1)
+    [ -n "$dev" ] || { note "no panel backlight device yet (ticket 5043)"; exit 0; }
+    case "$dir" in up) brightnessctl -q -d "$dev" set 5%+ ;; down) brightnessctl -q -d "$dev" -n1 set 5%- ;; esac
+    ;;
+kbd)
+    # Same steps as scripts/t6040-kbd-backlight-keys on the 7.1 daily.
+    led=""
+    for l in /sys/class/leds/kbd_backlight /sys/class/leds/apple::kbd_backlight; do
+        [ -w "$l/brightness" ] && { led=$l; break; }
+    done
+    [ -n "$led" ] || { note "no keyboard backlight LED"; exit 0; }
+    cur=$(cat "$led/brightness"); new=$cur
+    if [ "$dir" = up ]; then
+        for v in 0 4 8 16 32 64 128 255; do [ "$v" -gt "$cur" ] && { new=$v; break; }; done
+    else
+        for v in 0 4 8 16 32 64 128 255; do [ "$v" -lt "$cur" ] && new=$v; done
+    fi
+    [ "$new" != "$cur" ] && echo "$new" > "$led/brightness"
+    ;;
+vol)
+    command -v wpctl >/dev/null || { note "no wpctl (PipeWire not installed)"; exit 0; }
+    case "$dir" in
+        up) wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+        down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+        mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+    esac || note "no audio sink"
+    ;;
+mic)
+    command -v wpctl >/dev/null || { note "no wpctl (PipeWire not installed)"; exit 0; }
+    wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle || note "no audio source (internal mics: ticket 5057)"
+    ;;
+*)
+    echo "usage: wallace-keys bright|kbd up|down, vol up|down|mute, mic toggle" >&2; exit 2 ;;
+esac
+exit 0

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * w3 + the D408 getClockFrequency answer (ticket 5052 item 2). The J614s ADT
+ * specifies 712000000 Hz for disp0 clock-id 0x178.
+ * The 26.6 desktop driver answers D408 with clk_get_rate(dcp->clk), which is 0 without a clock. A fixed clock is only read, never gated.
+ * Shortcut: every index gets 712 MHz, where macOS returns 0 for idx >= 1; the firmware is seen asking idx 0 only.
+ * Separate DTB so the first w3 boot keeps the 6007 behaviour (0 Hz, firmware default).
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-dcp.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily + pmp-gfx sleep claim + internal DCP 26.5.2 + D408 712 MHz]";
+
+	clk_disp0: clock-disp0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <712000000>;
+		clock-output-names = "clk_disp0";
+	};
+};
+
+&dcp {
+	clocks = <&clk_disp0>;
+};

@@ -1,0 +1,183 @@
+T6040 ticket 5039: low-power idle modes for multi-core without plain WFI.
+
+Applies on top of flokli-code.patch (idle=<wfi|nop>). Default WFI idle kills any
+m1n1-started secondary (5015); idle=nop polls every core at full clock.
+
+idle=rwfi: WFI on M4 can enter retention and lose every GPR
+except sp and pc. t6040_retention_wfi saves x18-x30, q0-q31, FPSR and FPCR on the
+stack around dsb sy; wfi, the same idea as m1n1 _deep_wfi_helper. It counts WFIs
+that changed x30 per CPU in /sys/module/idle/parameters/rwfi_lost (CPUs 0-15). The FP part
+is skipped while CPACR_EL1.FPEN[0] is clear (early boot, before FP/SIMD is enabled):
+WALLACE-M1 saw the first idle in smp_init trap there (5039, EC 0x07).
+
+idle=wfe: WFE idle (state kept, as in m1n1 parking). DAIF is masked in idle, so
+the wakeup is the arch timer event stream (100 us) or an SEV; without an event
+stream on this CPU it falls back to polling. Fallback if rwfi fails.
+
+__delay skips WFIT whenever idle != WFI, so rwfi and wfe keep that.
+Opt-in via T6040_IDLE_WFE=1; inert unless idle=rwfi or idle=wfe is on the cmdline.
+diff --git a/arch/arm64/kernel/idle.c b/arch/arm64/kernel/idle.c
+index c79de1fd9..093d388c6 100644
+--- a/arch/arm64/kernel/idle.c
++++ b/arch/arm64/kernel/idle.c
+@@ -5,15 +5,17 @@
+ 
+ #include <linux/cpu.h>
+ #include <linux/irqflags.h>
++#include <linux/moduleparam.h>
+ 
+ #include <asm/barrier.h>
+ #include <asm/cpuidle.h>
+ #include <asm/cpufeature.h>
+ #include <asm/sysreg.h>
++#include <clocksource/arm_arch_timer.h>
+ 
+-enum { WFI, NOP } idle = WFI;
++enum { WFI, NOP, WFE, RWFI } idle = WFI;
+ 
+-/* User can over-ride above with "idle=<wfi|nop>" in cmdline */
++/* User can over-ride above with "idle=<wfi|nop|wfe|rwfi>" in cmdline */
+ static int __init setup_idle(char *s)
+ {
+ 	if (!s)
+@@ -22,6 +24,13 @@ static int __init setup_idle(char *s)
+                 idle = WFI;
+         else if (!strcmp(s, "nop"))
+                 idle = NOP;
++	else if (!strcmp(s, "wfe")) {
++		idle = WFE;
++		pr_info("idle=wfe: WFE idle on the arch timer event stream (T6040 5039)\n");
++	} else if (!strcmp(s, "rwfi")) {
++		idle = RWFI;
++		pr_info("idle=rwfi: retention-safe WFI, x18-x30 and q0-q31 kept on the stack (T6040 5039)\n");
++	}
+ 	else
+ 		return -1;
+ 
+@@ -29,6 +38,93 @@ static int __init setup_idle(char *s)
+ }
+ early_param("idle", setup_idle);
+ 
++/*
++ * T6040 (ticket 5039): on M4, WFI may enter retention and
++ * lose every GPR except sp and pc. Save the callee-saved GPRs, x18
++ * and all FP/SIMD registers on the
++ * stack around WFI; x0-x17 are caller-saved across this call anyway. The FP part is
++ * skipped while CPACR_EL1.FPEN[0] is clear: before the boot CPU enables FP/SIMD, the
++ * first idle in smp_init() otherwise traps (WALLACE-M1 5039, EC 0x07 at +0x24).
++ * Returns 1 if x30 changed across the WFI (retention seen), else 0.
++ */
++unsigned long t6040_retention_wfi(void);
++
++/* Per-CPU count of WFIs that lost x30: /sys/module/idle/parameters/rwfi_lost */
++static unsigned long rwfi_lost[16];
++module_param_array(rwfi_lost, ulong, NULL, 0444);
++asm(
++"	.pushsection .cpuidle.text, \"ax\"\n"
++"	.balign	4\n"
++"	.type	t6040_retention_wfi, %function\n"
++"t6040_retention_wfi:\n"
++"	sub	sp, sp, #640\n"
++"	stp	x29, x30, [sp]\n"
++"	mov	x29, sp\n"
++"	stp	x18, x19, [sp, #16]\n"
++"	stp	x20, x21, [sp, #32]\n"
++"	stp	x22, x23, [sp, #48]\n"
++"	stp	x24, x25, [sp, #64]\n"
++"	stp	x26, x27, [sp, #80]\n"
++"	str	x28, [sp, #96]\n"
++"	mrs	x9, cpacr_el1\n"
++"	tbz	x9, #20, 5f\n"		/* FP trapped at this EL (early boot): no FP save */
++"	mrs	x9, fpsr\n"
++"	mrs	x10, fpcr\n"
++"	stp	x9, x10, [sp, #112]\n"
++"	stp	q0, q1, [sp, #128]\n"
++"	stp	q2, q3, [sp, #160]\n"
++"	stp	q4, q5, [sp, #192]\n"
++"	stp	q6, q7, [sp, #224]\n"
++"	stp	q8, q9, [sp, #256]\n"
++"	stp	q10, q11, [sp, #288]\n"
++"	stp	q12, q13, [sp, #320]\n"
++"	stp	q14, q15, [sp, #352]\n"
++"	stp	q16, q17, [sp, #384]\n"
++"	stp	q18, q19, [sp, #416]\n"
++"	stp	q20, q21, [sp, #448]\n"
++"	stp	q22, q23, [sp, #480]\n"
++"	stp	q24, q25, [sp, #512]\n"
++"	stp	q26, q27, [sp, #544]\n"
++"	stp	q28, q29, [sp, #576]\n"
++"	stp	q30, q31, [sp, #608]\n"
++"5:	dsb	sy\n"
++"	wfi\n"
++"	ldr	x9, [sp, #8]\n"
++"	cmp	x9, x30\n"
++"	cset	x0, ne\n"
++"	mrs	x9, cpacr_el1\n"
++"	tbz	x9, #20, 6f\n"
++"	ldp	q0, q1, [sp, #128]\n"
++"	ldp	q2, q3, [sp, #160]\n"
++"	ldp	q4, q5, [sp, #192]\n"
++"	ldp	q6, q7, [sp, #224]\n"
++"	ldp	q8, q9, [sp, #256]\n"
++"	ldp	q10, q11, [sp, #288]\n"
++"	ldp	q12, q13, [sp, #320]\n"
++"	ldp	q14, q15, [sp, #352]\n"
++"	ldp	q16, q17, [sp, #384]\n"
++"	ldp	q18, q19, [sp, #416]\n"
++"	ldp	q20, q21, [sp, #448]\n"
++"	ldp	q22, q23, [sp, #480]\n"
++"	ldp	q24, q25, [sp, #512]\n"
++"	ldp	q26, q27, [sp, #544]\n"
++"	ldp	q28, q29, [sp, #576]\n"
++"	ldp	q30, q31, [sp, #608]\n"
++"	ldp	x9, x10, [sp, #112]\n"
++"	msr	fpsr, x9\n"
++"	msr	fpcr, x10\n"
++"6:	ldr	x28, [sp, #96]\n"
++"	ldp	x26, x27, [sp, #80]\n"
++"	ldp	x24, x25, [sp, #64]\n"
++"	ldp	x22, x23, [sp, #48]\n"
++"	ldp	x20, x21, [sp, #32]\n"
++"	ldp	x18, x19, [sp, #16]\n"
++"	ldp	x29, x30, [sp]\n"
++"	add	sp, sp, #640\n"
++"	ret\n"
++"	.size	t6040_retention_wfi, . - t6040_retention_wfi\n"
++"	.popsection\n");
++
+ /*
+  *	cpu_do_idle()
+  *
+@@ -47,6 +143,19 @@ void __cpuidle cpu_do_idle(void)
+ 	if (likely(idle == WFI)) {
+ 		dsb(sy);
+ 		wfi();
++	} else if (idle == WFE && arch_timer_evtstrm_available()) {
++		/*
++		 * T6040: WFI kills m1n1-started secondaries (ticket 5015), WFE
++		 * keeps state. DAIF is masked here, so the wakeup is the arch
++		 * timer event stream (or an SEV); without it, poll as idle=nop.
++		 */
++		dsb(sy);
++		wfe();
++		} else if (idle == RWFI) {
++		unsigned int cpu = raw_smp_processor_id();
++
++		if (t6040_retention_wfi() && cpu < ARRAY_SIZE(rwfi_lost))
++			rwfi_lost[cpu]++;
+ 	}
+ 
+ 	arm_cpuidle_restore_irq_context(&context);
+diff --git a/arch/arm64/lib/delay.c b/arch/arm64/lib/delay.c
+index 5e36a25cc..a6aa0376f 100644
+--- a/arch/arm64/lib/delay.c
++++ b/arch/arm64/lib/delay.c
+@@ -18,7 +18,7 @@
+ #define USECS_TO_CYCLES(time_usecs)			\
+ 	xloops_to_cycles((time_usecs) * 0x10C7UL)
+ 
+-extern enum { WFI, NOP } idle;
++extern enum { WFI, NOP, WFE } idle;
+ 
+ static inline unsigned long xloops_to_cycles(unsigned long xloops)
+ {

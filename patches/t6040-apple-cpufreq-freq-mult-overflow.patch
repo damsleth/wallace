@@ -1,0 +1,39 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] cpufreq: apple-soc: avoid overflow converting kHz to Hz
+
+freq_table[i].frequency is unsigned int in kHz. Multiplying it by 1000
+therefore happens in 32-bit arithmetic before the result is assigned to
+unsigned long. Frequencies above UINT_MAX / 1000 wrap, causing
+dev_pm_opp_find_freq_floor() to search below the real OPP and fail with
+-ERANGE.
+
+This prevents the affected policy from registering. It is easy to miss
+because this return path has no driver error message; the cpufreq core
+only reports the ->init() failure at debug level.
+
+The issue is reproducible with the 4416000 and 4512000 kHz P-cluster
+OPPs on a T6040 J614s. Its E-cluster policy registers normally, while
+both P-cluster policies fail. Widening before the multiplication makes
+the P policy register and transition through 1260000--4512000 kHz.
+
+Use an unsigned-long multiplier so the arithmetic has the destination
+width.
+
+Fixes: 6286bbb40576 ("cpufreq: apple-soc: Add new driver to control Apple SoC CPU P-states")
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/cpufreq/apple-soc-cpufreq.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/apple-soc-cpufreq.c b/drivers/cpufreq/apple-soc-cpufreq.c
+--- a/drivers/cpufreq/apple-soc-cpufreq.c
++++ b/drivers/cpufreq/apple-soc-cpufreq.c
+@@ -290,7 +290,7 @@ static int apple_soc_cpufreq_init(struct cpufreq_policy *policy)
+
+ 	/* Get OPP levels (p-state indexes) and stash them in driver_data */
+ 	for (i = 0; freq_table[i].frequency != CPUFREQ_TABLE_END; i++) {
+-		unsigned long rate = freq_table[i].frequency * 1000 + 999;
++		unsigned long rate = freq_table[i].frequency * 1000UL + 999;
+ 		struct dev_pm_opp *opp = dev_pm_opp_find_freq_floor(cpu_dev, &rate);
+
+ 		if (IS_ERR(opp)) {

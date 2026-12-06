@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * STAGED, included by nothing yet (wallace-buildhost, 2026-11-09): fold into the next daily object generation
+ * (w5 or the w3 daily) after 5077 and 5078 have run, so their pinned DTB hashes stay valid.
+ *
+ * Disables the AVD video decoder and its DART on the Wallace 7.3 daily line. Aurora's t604x.dtsi leaves &avd enabled,
+ * while the daily kernel builds VIDEO_APPLE_AVD=n, so the device registers with no driver and holds sync_state()
+ * pending for ps_avd_sys and pmc-soc-max (w1 dmesg 11.75 s). Harmless under pd_ignore_unused, but it would keep those
+ * domains on once 5060 step C5 drops that flag. A later -avd trial DT re-enables both nodes together with the module.
+ * Ticket 5066. No address, IRQ or domain changes.
+ */
+
+&avd {
+	status = "disabled";
+};
+
+&avd_dart {
+	status = "disabled";
+};

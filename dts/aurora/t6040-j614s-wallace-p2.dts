@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace second profile on the Aurora 7.3 base (staging): the first profile plus the J614s ATC trims.
+ * USB3/ATC, dwc3 and PD stay DISABLED here until their attended rig checks (RUN reg[1]+0x28 bit 4 = 0 on
+ * ATC0-2, carry 4 for PD); enabling them is a separate, reviewed change.
+ */
+
+#include "t6040-j614s-wallace.dts"
+#include "t6040-j614s-usb3-trims.dtsi"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace profile 2 staging: J614s ATC trims, USB3 still off]";
+};

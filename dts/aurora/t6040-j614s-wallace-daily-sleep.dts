@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 7.3 daily + the pmp-gfx sleep claim, for the first s2idle tests (tickets 2019/5060). Needs a kernel with
+ * the pmp-report apple,sleep-retained support (wallace/aurora-7.3-daily, ticket 2019); an older kernel ignores the
+ * property and would withdraw pmp-gfx under running GPU firmware in suspend. The GPU's PMGR domain is already
+ * apple,always-on in Aurora's DT.
+ */
+
+#include "t6040-j614s-wallace-daily.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily + pmp-gfx sleep claim: s2idle tests]";
+};
+
+&pmp_gfx {
+	apple,sleep-retained;
+};

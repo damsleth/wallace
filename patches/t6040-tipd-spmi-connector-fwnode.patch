@@ -1,0 +1,13 @@
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index 9c85d35..f17942d 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -1890,7 +1890,7 @@ int tps6598x_probe_common(struct device *dev, struct regmap *regmap, int irq,
+ 	 * with existing DT files, we work around this by deleting any
+ 	 * fwnode_links to/from this fwnode.
+ 	 */
+-	fwnode = device_get_named_child_node(&client->dev, "connector");
++	fwnode = device_get_named_child_node(dev, "connector");
+ 	if (fwnode)
+ 		fw_devlink_purge_absent_suppliers(fwnode);
+ 

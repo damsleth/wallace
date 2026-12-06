@@ -1,0 +1,133 @@
+diff --git a/arch/arm64/kernel/idle.c b/arch/arm64/kernel/idle.c
+index 093d388..27e9987 100644
+--- a/arch/arm64/kernel/idle.c
++++ b/arch/arm64/kernel/idle.c
+@@ -13,7 +13,7 @@
+ #include <asm/sysreg.h>
+ #include <clocksource/arm_arch_timer.h>
+ 
+-enum { WFI, NOP, WFE, RWFI } idle = WFI;
++enum { WFI, NOP, WFE, RWFI, RWFIE } idle = WFI;
+ 
+ /* User can over-ride above with "idle=<wfi|nop|wfe|rwfi>" in cmdline */
+ static int __init setup_idle(char *s)
+@@ -30,6 +30,9 @@ static int __init setup_idle(char *s)
+ 	} else if (!strcmp(s, "rwfi")) {
+ 		idle = RWFI;
+ 		pr_info("idle=rwfi: retention-safe WFI, x18-x30 and q0-q31 kept on the stack (T6040 5039)\n");
++	} else if (!strcmp(s, "rwfie")) {
++		idle = RWFIE;
++		pr_info("idle=rwfie: rwfi with SError masked across WFI, esb, DISR_EL1 logged (T6040 5039)\n");
+ 	}
+ 	else
+ 		return -1;
+@@ -47,17 +50,29 @@ early_param("idle", setup_idle);
+  * first idle in smp_init() otherwise traps (WALLACE-M1 5039, EC 0x07 at +0x24).
+  * Returns 1 if x30 changed across the WFI (retention seen), else 0.
+  */
+-unsigned long t6040_retention_wfi(void);
++unsigned long t6040_retention_wfi(unsigned long esb, unsigned long *disr);
+ 
+ /* Per-CPU count of WFIs that lost x30: /sys/module/idle/parameters/rwfi_lost */
+ static unsigned long rwfi_lost[16];
+ module_param_array(rwfi_lost, ulong, NULL, 0444);
++
++/*
++ * idle=rwfie (5039): XNU idles
++ * with A|I|F masked (DAIFSet #7), Linux with I|F only. rwfie also sets PSTATE.A across the
++ * WFI, then runs ESB (FEAT_RAS), which defers a pending physical SError into DISR_EL1
++ * instead of taking it. Per CPU: rwfi_serr counts WFIs that left DISR_EL1.A set, and
++ * rwfi_disr holds the last such DISR_EL1 value (then cleared).
++ */
++static unsigned long rwfi_serr[16];
++module_param_array(rwfi_serr, ulong, NULL, 0444);
++static unsigned long rwfi_disr[16];
++module_param_array(rwfi_disr, ulong, NULL, 0444);
+ asm(
+ "	.pushsection .cpuidle.text, \"ax\"\n"
+ "	.balign	4\n"
+ "	.type	t6040_retention_wfi, %function\n"
+ "t6040_retention_wfi:\n"
+-"	sub	sp, sp, #640\n"
++"	sub	sp, sp, #672\n"
+ "	stp	x29, x30, [sp]\n"
+ "	mov	x29, sp\n"
+ "	stp	x18, x19, [sp, #16]\n"
+@@ -87,12 +102,30 @@ asm(
+ "	stp	q26, q27, [sp, #544]\n"
+ "	stp	q28, q29, [sp, #576]\n"
+ "	stp	q30, q31, [sp, #608]\n"
+-"5:	dsb	sy\n"
++"5:	str	x0, [sp, #640]\n"	/* esb flag */
++"	str	x1, [sp, #648]\n"	/* DISR out pointer */
++"	mrs	x9, daif\n"
++"	str	x9, [sp, #656]\n"
++"	cbz	x0, 1f\n"
++"	msr	daifset, #4\n"		/* PSTATE.A: SError masked across the WFI */
++"1:	dsb	sy\n"
+ "	wfi\n"
+ "	ldr	x9, [sp, #8]\n"
+ "	cmp	x9, x30\n"
+ "	cset	x0, ne\n"
+-"	mrs	x9, cpacr_el1\n"
++"	ldr	x10, [sp, #640]\n"
++"	ldr	x11, [sp, #648]\n"
++"	cbz	x10, 2f\n"
++"	hint	#16\n"			/* esb: defer a pending SError into DISR_EL1 */
++"	mrs	x12, s3_0_c12_c1_1\n"	/* DISR_EL1 */
++"	tbz	x12, #31, 3f\n"		/* DISR_EL1.A */
++"	orr	x0, x0, #2\n"
++"	cbz	x11, 4f\n"
++"	str	x12, [x11]\n"
++"4:	msr	s3_0_c12_c1_1, xzr\n"
++"3:	ldr	x9, [sp, #656]\n"
++"	msr	daif, x9\n"
++"2:	mrs	x9, cpacr_el1\n"
+ "	tbz	x9, #20, 6f\n"
+ "	ldp	q0, q1, [sp, #128]\n"
+ "	ldp	q2, q3, [sp, #160]\n"
+@@ -120,7 +153,7 @@ asm(
+ "	ldp	x20, x21, [sp, #32]\n"
+ "	ldp	x18, x19, [sp, #16]\n"
+ "	ldp	x29, x30, [sp]\n"
+-"	add	sp, sp, #640\n"
++"	add	sp, sp, #672\n"
+ "	ret\n"
+ "	.size	t6040_retention_wfi, . - t6040_retention_wfi\n"
+ "	.popsection\n");
+@@ -151,11 +184,19 @@ void __cpuidle cpu_do_idle(void)
+ 		 */
+ 		dsb(sy);
+ 		wfe();
+-		} else if (idle == RWFI) {
++		} else if (idle == RWFI || idle == RWFIE) {
+ 		unsigned int cpu = raw_smp_processor_id();
++		unsigned long disr = 0;
++		unsigned long r = t6040_retention_wfi(idle == RWFIE, &disr);
+ 
+-		if (t6040_retention_wfi() && cpu < ARRAY_SIZE(rwfi_lost))
+-			rwfi_lost[cpu]++;
++		if (cpu < ARRAY_SIZE(rwfi_lost)) {
++			if (r & 1)
++				rwfi_lost[cpu]++;
++			if (r & 2) {
++				rwfi_serr[cpu]++;
++				rwfi_disr[cpu] = disr;
++			}
++		}
+ 	}
+ 
+ 	arm_cpuidle_restore_irq_context(&context);
+diff --git a/arch/arm64/lib/delay.c b/arch/arm64/lib/delay.c
+index a6aa037..e567c93 100644
+--- a/arch/arm64/lib/delay.c
++++ b/arch/arm64/lib/delay.c
+@@ -18,7 +18,7 @@
+ #define USECS_TO_CYCLES(time_usecs)			\
+ 	xloops_to_cycles((time_usecs) * 0x10C7UL)
+ 
+-extern enum { WFI, NOP, WFE } idle;
++extern enum { WFI, NOP, WFE, RWFI, RWFIE } idle;
+ 
+ static inline unsigned long xloops_to_cycles(unsigned long xloops)
+ {

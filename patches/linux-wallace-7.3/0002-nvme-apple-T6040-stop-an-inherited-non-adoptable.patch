@@ -1,0 +1,49 @@
+From b88f1e660795960aa0670ebdbc90803870eb7582 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 2 Nov 2026 22:16:14 +0000
+Subject: [PATCH 02/11] nvme-apple: T6040: stop an inherited, non-adoptable
+ running ANS before booting it
+
+Wallace's m1n1 never initializes NVMe and sets no apple,rtkit-handoff. If
+iBoot's ANS is still running but the adoption check refuses it, the reset
+path ends in apple_rtkit_wake() on a session this instance never booted,
+which crashed the ANS firmware on 7.1 (force-clean patch there). Stop the
+coprocessor CPU first so the existing path restarts it; on post-M4 hardware
+that is Aurora's no-reset RUN + apple_rtkit_boot().
+
+Wallace carry 2 of the Aurora 7.3 rebase.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 644dfd23a541133fdcb94d54b19ad4d711f383ac)
+---
+ drivers/nvme/host/apple.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 732d7b63be3d4..4a17de9283f1f 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -1704,6 +1704,22 @@ static void apple_nvme_reset_work(struct work_struct *work)
+ 		writel(0, anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL);
+ 	}
+ 
++	/*
++	 * Wallace (T6040 J614s): our m1n1 never touches NVMe and sets no
++	 * apple,rtkit-handoff, so iBoot's ANS can still be RUNning here with a
++	 * session this RTKit instance neither booted nor adopted (the adoption
++	 * check above failed). apple_rtkit_wake() into that state crashed the
++	 * firmware on 7.1 ("RTKit crashed; unable to recover"). Stop the CPU so the
++	 * path below restarts it; on post-M4 that is the no-reset RUN + boot.
++	 */
++	if (!anv->owns_rtkit && !apple_rtkit_is_running(anv->rtk) &&
++	    (readl(anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL) &
++	     APPLE_ANS_COPROC_CPU_CONTROL_RUN)) {
++		dev_warn(anv->dev,
++			 "ANS left running by a boot stage and not adoptable; stopping it for a clean boot\n");
++		writel(0, anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL);
++	}
++
+ 	/*
+ 	 * Only do the soft-reset if the CPU is not running, which means either we
+ 	 * or the previous stage shut it down cleanly.
+

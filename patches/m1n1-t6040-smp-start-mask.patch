@@ -1,0 +1,42 @@
+From 13aecc34e1be0878cbade7b328dac6606f154dc3 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 2 Nov 2026 03:30:36 +0100
+Subject: [PATCH] smp: 5015 diagnostic start mask (SMP_START_ONLY_REG)
+
+Build-time option for Wallace 5015: start only the secondary whose ADT reg
+matches, so Linux's cpu1 is a chosen core (P0 sibling, P1, E). Unset by
+default; no change to normal builds.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ src/smp.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/smp.c b/src/smp.c
+index ded5ad5e..82c557a7 100644
+--- a/src/smp.c
++++ b/src/smp.c
+@@ -396,6 +396,20 @@ void smp_start_secondaries(void)
+             continue;
+         }
+ 
++#ifdef SMP_START_ONLY_REG
++        /*
++         * Wallace 5015 (diagnostic build only): start the boot CPU plus the single secondary
++         * whose ADT `reg` equals SMP_START_ONLY_REG (cluster << 8 | core, e.g. 0x101 = P0 core 1).
++         * Every other core stays off with spin_table.flag == 0, so smp_is_alive() is false and
++         * kboot's dt_set_cpus() nops its DT node and AIC affinity entry. Linux's cpu1 is then
++         * exactly the chosen core.
++         */
++        if (reg != (u32)(SMP_START_ONLY_REG)) {
++            printf("smp: 5015 start mask: not starting CPU %d (reg 0x%x)\n", i, reg);
++            continue;
++        }
++#endif
++
+         u8 core = FIELD_GET(CPU_REG_CORE, reg);
+         u8 cluster = FIELD_GET(CPU_REG_CLUSTER, reg);
+         u8 die = FIELD_GET(CPU_REG_DIE, reg);
+-- 
+2.56.0
+

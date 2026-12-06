@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Ticket 5032 (on top of bundle-1's DT): the bundle-1 daily DT plus the read-only
+ * SMC hwmon sensor set (t6040-j614s-smc-hwmon.dtsi). Nothing else changes: nub_spmi0
+ * and the RTC stay disabled here. Not built or booted yet.
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd.dts"
+#include "t6040-j614s-smc-hwmon.dtsi"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon]";
+};

@@ -1,0 +1,46 @@
+From 67a6fea74d63a978aafbe415fdb6fe79c15a2b90 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 17:57:48 +0000
+Subject: [PATCH 11/11] pmdomain: apple: pmp-report: refuse conflicting sleep
+ policies, log sleep-retained
+
+Refuse an entry with both apple,sleep-retained and apple,release-for-sleep
+at probe, as pmgr-pwrstate refuses conflicting power policies. Log each
+sleep-retained entry once ("pmp-report: %s kept on for system sleep"):
+the string doubles as the Wallace image preflight's marker that a kernel
+honours the property, since a DTB that sets it on an older kernel would
+be ignored silently.
+
+Wallace ticket 2019.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/pmdomain/apple/pmp-report.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-report.c
+index 9106e55b023e0..c021b8ea93938 100644
+--- a/drivers/pmdomain/apple/pmp-report.c
++++ b/drivers/pmdomain/apple/pmp-report.c
+@@ -1860,6 +1860,10 @@ static int apple_pmp_report_entry_probe(struct platform_device *pdev)
+ 	}
+ 	ent->sleep_release = of_property_read_bool(node, "apple,release-for-sleep");
+ 	ent->sleep_retained = of_property_read_bool(node, "apple,sleep-retained");
++	if (ent->sleep_retained && ent->sleep_release) {
++		ret = dev_err_probe(dev, -EINVAL, "conflicting sleep policy\n");
++		goto err_free;
++	}
+ 	if (of_property_present(node, "apple,dvfs")) {
+ 		u32 dvfs[2];
+ 
+@@ -1886,6 +1890,10 @@ static int apple_pmp_report_entry_probe(struct platform_device *pdev)
+ 		goto err_free;
+ 	}
+ 
++	/* Also the preflight's marker that this kernel honours the property. */
++	if (ent->sleep_retained)
++		dev_info(dev, "pmp-report: %s kept on for system sleep\n", ent->genpd.name);
++
+ 	if (of_property_read_bool(node, "apple,always-on")) {
+ 		ent->genpd.flags |= GENPD_FLAG_ACTIVE_WAKEUP;
+ 		apple_pmp_report_entry_set_state(&ent->genpd, true);

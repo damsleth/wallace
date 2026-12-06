@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Fri, 6 Nov 2026 22:00:00 +0100
+Subject: [PATCH] arm64: spin-table: cpu_die through m1n1's re-park entry
+
+Spin-table CPUs have no cpu_die, so arm64 refuses to offline them and
+refuses kexec while more than one CPU is possible
+(cpus_are_stuck_in_kernel). Wallace's m1n1 now publishes
+apple,m1n1-repark-addr on every CPU node: an EL2, MMU-off entry that
+takes a secondary back into m1n1's spin table (flag = 1, target = 0)
+and waits for a new target.
+
+When the property is present, use a spin-table variant with hotplug:
+cpu_die leaves the kernel the way kexec does (idmap, cpu_soft_restart,
+EL2 via the hyp stub when nVHE) and branches to the re-park entry;
+cpu_kill polls the slot (flag 1, target 0) with cache invalidation;
+cpu_boot of a re-parked CPU closes the holding pen, then re-sends the
+CPU to it through cpu-release-addr. The boot CPU is never offlined (it
+has no started slot). Without the property nothing changes.
+
+Wallace ticket 5040 (kbuild T6040_SPIN_TABLE_REPARK=1). Needs the
+m1n1 patch patches/m1n1-ctrr-c-v1/0008.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/arch/arm64/kernel/cpu_ops.c b/arch/arm64/kernel/cpu_ops.c
+index e133011..4baf571 100644
+--- a/arch/arm64/kernel/cpu_ops.c
++++ b/arch/arm64/kernel/cpu_ops.c
+@@ -15,6 +15,9 @@
+ #include <asm/smp_plat.h>
+ 
+ extern const struct cpu_operations smp_spin_table_ops;
++#if defined(CONFIG_HOTPLUG_CPU) && defined(CONFIG_KEXEC_CORE)
++extern const struct cpu_operations smp_spin_table_repark_ops;
++#endif
+ #ifdef CONFIG_ARM64_ACPI_PARKING_PROTOCOL
+ extern const struct cpu_operations acpi_parking_protocol_ops;
+ #endif
+@@ -109,6 +112,22 @@ int __init init_cpu_ops(int cpu)
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++#if defined(CONFIG_HOTPLUG_CPU) && defined(CONFIG_KEXEC_CORE)
++	/*
++	 * Wallace (T6040): spin-table CPUs that m1n1 can take back get the
++	 * variant with cpu_die. Every CPU node, the boot CPU's included,
++	 * carries the property when the loader supports it, because arm64
++	 * decides whether secondaries can die from the current CPU's ops.
++	 */
++	if (acpi_disabled && cpu_ops[cpu] == &smp_spin_table_ops) {
++		struct device_node *dn = of_get_cpu_node(cpu, NULL);
++
++		if (dn && of_property_present(dn, "apple,m1n1-repark-addr"))
++			cpu_ops[cpu] = &smp_spin_table_repark_ops;
++		of_node_put(dn);
++	}
++#endif
++
+ 	return 0;
+ }
+ 
+diff --git a/arch/arm64/kernel/smp_spin_table.c b/arch/arm64/kernel/smp_spin_table.c
+index 49029ea..e591028 100644
+--- a/arch/arm64/kernel/smp_spin_table.c
++++ b/arch/arm64/kernel/smp_spin_table.c
+@@ -17,6 +17,9 @@
+ #include <asm/cputype.h>
+ #include <asm/io.h>
+ #include <asm/smp_plat.h>
++#include <asm/kexec.h>
++#include <asm/mmu_context.h>
++#include <asm/virt.h>
+ 
+ extern void secondary_holding_pen(void);
+ volatile unsigned long __section(".mmuoff.data.read")
+@@ -24,6 +27,18 @@ secondary_holding_pen_release = INVALID_HWID;
+ 
+ static phys_addr_t cpu_release_addr[NR_CPUS];
+ 
++/*
++ * Wallace (T6040): m1n1 publishes apple,m1n1-repark-addr next to
++ * cpu-release-addr. It is the physical address of an EL2, MMU-off entry
++ * that takes a secondary back into m1n1's spin table: it sets the slot's
++ * target to 0 and its flag (the word just below cpu-release-addr) to 1,
++ * then waits for a new target. That gives spin-table CPUs a real
++ * cpu_die, so they can be offlined and the kernel can kexec. Without
++ * the property nothing changes (cpu_ops.c keeps smp_spin_table_ops).
++ */
++static phys_addr_t cpu_repark_addr[NR_CPUS];
++static bool cpu_parked_in_fw[NR_CPUS];
++
+ /*
+  * Write secondary_holding_pen_release in a way that is guaranteed to be
+  * visible to all observers, irrespective of whether they're taking part
+@@ -58,6 +73,10 @@ static int smp_spin_table_cpu_init(unsigned int cpu)
+ 		pr_err("CPU %d: missing or invalid cpu-release-addr property\n",
+ 		       cpu);
+ 
++	if (of_property_read_u64(dn, "apple,m1n1-repark-addr",
++				 &cpu_repark_addr[cpu]))
++		cpu_repark_addr[cpu] = 0;
++
+ 	of_node_put(dn);
+ 
+ 	return ret;
+@@ -106,6 +125,22 @@ static int smp_spin_table_cpu_prepare(unsigned int cpu)
+ 
+ static int smp_spin_table_cpu_boot(unsigned int cpu)
+ {
++	/*
++	 * A CPU that went back to m1n1 (cpu_die below) is waiting in the
++	 * firmware spin table, not in secondary_holding_pen. Close the pen
++	 * first, so the CPU cannot run through on a stale release value,
++	 * then send it to the pen again through cpu-release-addr.
++	 */
++	if (cpu_parked_in_fw[cpu]) {
++		int ret;
++
++		write_pen_release(INVALID_HWID);
++		ret = smp_spin_table_cpu_prepare(cpu);
++		if (ret)
++			return ret;
++		cpu_parked_in_fw[cpu] = false;
++	}
++
+ 	/*
+ 	 * Update the pen release flag.
+ 	 */
+@@ -125,3 +160,76 @@ const struct cpu_operations smp_spin_table_ops = {
+ 	.cpu_prepare	= smp_spin_table_cpu_prepare,
+ 	.cpu_boot	= smp_spin_table_cpu_boot,
+ };
++
++#if defined(CONFIG_HOTPLUG_CPU) && defined(CONFIG_KEXEC_CORE)
++/* Never the boot CPU: it has no started slot in m1n1's spin table. */
++static bool smp_spin_table_repark_cpu_can_disable(unsigned int cpu)
++{
++	return cpu && cpu_repark_addr[cpu] && cpu_release_addr[cpu];
++}
++
++static int smp_spin_table_repark_cpu_disable(unsigned int cpu)
++{
++	return smp_spin_table_repark_cpu_can_disable(cpu) ? 0 : -EOPNOTSUPP;
++}
++
++/*
++ * Leave the kernel the way kexec does: through the idmap with the MMU
++ * turned off, to EL2 via the hyp stub when the kernel runs at EL1, and
++ * into m1n1's re-park entry. Interrupts are already masked here.
++ */
++static void smp_spin_table_repark_cpu_die(unsigned int cpu)
++{
++	typeof(cpu_soft_restart) *restart;
++
++	cpu_install_idmap();
++	restart = (void *)__pa_symbol(cpu_soft_restart);
++	restart(is_hyp_nvhe(), cpu_repark_addr[cpu], 0, 0, 0);
++	unreachable();
++}
++
++/*
++ * The dying CPU writes its flag with the MMU off, so invalidate before
++ * every read. flag is 2 while the CPU runs Linux and 1 once m1n1 has it.
++ */
++static int smp_spin_table_repark_cpu_kill(unsigned int cpu)
++{
++	__le64 __iomem *slot;
++	int i, ret = -ETIMEDOUT;
++
++	if (!cpu_release_addr[cpu])
++		return -ENODEV;
++
++	slot = ioremap_cache(cpu_release_addr[cpu] - sizeof(*slot),
++			     2 * sizeof(*slot));
++	if (!slot)
++		return -ENOMEM;
++
++	for (i = 0; i < 1000; i++) {
++		dcache_inval_poc((__force unsigned long)slot,
++				 (__force unsigned long)slot + 2 * sizeof(*slot));
++		if (readq_relaxed(&slot[0]) == 1 && readq_relaxed(&slot[1]) == 0) {
++			cpu_parked_in_fw[cpu] = true;
++			ret = 0;
++			break;
++		}
++		usleep_range(100, 200);
++	}
++
++	iounmap(slot);
++	if (ret)
++		pr_warn("CPU%u: did not reach the m1n1 re-park entry\n", cpu);
++	return ret;
++}
++
++const struct cpu_operations smp_spin_table_repark_ops = {
++	.name		= "spin-table",
++	.cpu_init	= smp_spin_table_cpu_init,
++	.cpu_prepare	= smp_spin_table_cpu_prepare,
++	.cpu_boot	= smp_spin_table_cpu_boot,
++	.cpu_can_disable = smp_spin_table_repark_cpu_can_disable,
++	.cpu_disable	= smp_spin_table_repark_cpu_disable,
++	.cpu_die	= smp_spin_table_repark_cpu_die,
++	.cpu_kill	= smp_spin_table_repark_cpu_kill,
++};
++#endif

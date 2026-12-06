@@ -1,0 +1,35 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH 1/2] dt-bindings: apple: pmgr: Add T6041 compatibles
+
+T6041 PMGR uses the T8103 register layout, but needs its own compatible for
+raw-boot power-state handling. Document the compatibles already used by the
+T6040 device trees.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ .../devicetree/bindings/arm/apple/apple,pmgr.yaml           | 1 +
+ .../devicetree/bindings/power/apple,pmgr-pwrstate.yaml      | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/arm/apple/apple,pmgr.yaml b/Documentation/devicetree/bindings/arm/apple/apple,pmgr.yaml
+--- a/Documentation/devicetree/bindings/arm/apple/apple,pmgr.yaml
++++ b/Documentation/devicetree/bindings/arm/apple/apple,pmgr.yaml
+@@ -42,6 +42,7 @@ properties:
+               - apple,t6020-pmgr
+               - apple,t6030-pmgr
+               - apple,t6031-pmgr
++              - apple,t6041-pmgr
+               - apple,t8122-pmgr
+               - apple,t8132-pmgr
+           - const: apple,t8103-pmgr
+diff --git a/Documentation/devicetree/bindings/power/apple,pmgr-pwrstate.yaml b/Documentation/devicetree/bindings/power/apple,pmgr-pwrstate.yaml
+--- a/Documentation/devicetree/bindings/power/apple,pmgr-pwrstate.yaml
++++ b/Documentation/devicetree/bindings/power/apple,pmgr-pwrstate.yaml
+@@ -49,6 +49,7 @@ properties:
+               - apple,t6020-pmgr-pwrstate
+               - apple,t6030-pmgr-pwrstate
+               - apple,t6031-pmgr-pwrstate
++              - apple,t6041-pmgr-pwrstate
+               - apple,t8122-pmgr-pwrstate
+               - apple,t8132-pmgr-pwrstate
+           - const: apple,t8103-pmgr-pwrstate

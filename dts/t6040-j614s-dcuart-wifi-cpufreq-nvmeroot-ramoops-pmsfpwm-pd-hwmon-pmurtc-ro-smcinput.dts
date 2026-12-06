@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * bundle-2d marker only: the 2b/2c DT (pmurtc-ro chain) with a model string that names the
+ * kernel-only 2d feature (CONFIG_INPUT_MACSMC_INPUT: SMC lid switch + power button, read-only),
+ * so a failed boot is traceable from the DT model. No node changes.
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd-hwmon-pmurtc-ro.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon, PMU SPMI + SMC RTC read-only, SMC lid/power input]";
+};

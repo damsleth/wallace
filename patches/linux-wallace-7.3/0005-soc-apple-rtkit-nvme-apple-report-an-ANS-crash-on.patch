@@ -1,0 +1,162 @@
+From 3d4f75a99924acd2d53a4627ab93232d9b5b416f Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 15:51:38 +0000
+Subject: [PATCH 05/11] soc: apple: rtkit, nvme-apple: report an ANS crash on
+ an NVMe root
+
+With the root file system on the internal SSD, an ANS RTKit crash can
+hang the machine with nothing reported:
+
+- apple_rtkit_crashlog_rx() copied the crash log with GFP_KERNEL and only
+  then set rtk->crashed. Reclaim can wait on writeback to the dead disk,
+  so the log is never printed and nvme-apple keeps treating the
+  controller as live. Set crashed first and run the copy under
+  memalloc_noio (the crash-buffer request in the same handler too).
+- nvme-apple read CC/CSTS over MMIO in the timeout handler, and CSTS in
+  the legacy disable path, even when RTKit had crashed. Skip the reads
+  then; the controller is dead either way.
+- New nvme_apple.panic_on_rtkit_crash (default 0): panic on an ANS crash,
+  so ramoops/pstore keep the crash log and the reason.
+
+Port of the Wallace 7.1 patch t6040-rtkit-crash-noio-nvmeroot (ticket
+5017) to Aurora's rtkit/nvme-apple (firmware-owned crash buffers and the
+inherited-session path are unchanged). Wallace ticket 2008.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/nvme/host/apple.c | 27 +++++++++++++++++++++++----
+ drivers/soc/apple/rtkit.c | 25 +++++++++++++++++++++----
+ 2 files changed, 44 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 4a17de9283f1f..8168c91ac0632 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -408,6 +408,15 @@ static void apple_nvme_set_reset_ready(struct apple_nvme *anv, bool ready)
+ 	spin_unlock_irqrestore(&anv->event_lock, flags);
+ }
+ 
++/*
++ * Wallace (T6040 NVMe root): with the root on this controller a crashed ANS
++ * usually means a hang with nothing on disk. panic_on_rtkit_crash=1 panics
++ * instead, so ramoops/pstore keep the RTKit crash log and the reason.
++ */
++static bool panic_on_rtkit_crash;
++module_param(panic_on_rtkit_crash, bool, 0644);
++MODULE_PARM_DESC(panic_on_rtkit_crash, "Panic (for pstore) when the ANS RTKit crashes; default 0");
++
+ static void apple_nvme_rtkit_crashed(void *cookie, const void *crashlog, size_t crashlog_size)
+ {
+ 	struct apple_nvme *anv = cookie;
+@@ -416,6 +425,8 @@ static void apple_nvme_rtkit_crashed(void *cookie, const void *crashlog, size_t
+ 	if (READ_ONCE(anv->quarantined) || READ_ONCE(anv->removing))
+ 		return;
+ 	dev_warn(anv->dev, "RTKit crashed; unable to recover without a reboot");
++	if (panic_on_rtkit_crash)
++		panic("nvme-apple: ANS RTKit crashed (crash log %zu bytes above)", crashlog_size);
+ 	/*
+ 	 * RX may run inside RTKit initialization, before ctrl/admin_q exist.
+ 	 * Probe's initial reset observes RTKit's latched crash state. Serialize
+@@ -1222,11 +1233,13 @@ static int apple_nvme_init_request(struct blk_mq_tag_set *set,
+ static void apple_nvme_disable_legacy(struct apple_nvme *anv, bool shutdown)
+ {
+ 	enum nvme_ctrl_state state = nvme_ctrl_state(&anv->ctrl);
+-	u32 csts = readl(anv->mmio_nvme + NVME_REG_CSTS);
++	/* Wallace: no ANS MMIO once its RTKit has crashed; it is dead either way. */
++	bool crashed = apple_rtkit_is_crashed(anv->rtk);
++	u32 csts = crashed ? 0 : readl(anv->mmio_nvme + NVME_REG_CSTS);
+ 	bool dead = false, freeze = false;
+ 	unsigned long flags;
+ 
+-	if (apple_rtkit_is_crashed(anv->rtk))
++	if (crashed)
+ 		dead = true;
+ 	if (!(csts & NVME_CSTS_RDY))
+ 		dead = true;
+@@ -1443,8 +1456,14 @@ static enum blk_eh_timer_return apple_nvme_timeout(struct request *req)
+ 		return BLK_EH_DONE;
+ 	if (READ_ONCE(anv->quarantined))
+ 		return BLK_EH_RESET_TIMER;
+-	cc = readl(anv->mmio_nvme + NVME_REG_CC);
+-	csts = readl(anv->mmio_nvme + NVME_REG_CSTS);
++	/* Wallace: no ANS MMIO once its RTKit has crashed; it is dead either way. */
++	if (apple_rtkit_is_crashed(anv->rtk)) {
++		cc = 0;
++		csts = 0;
++	} else {
++		cc = readl(anv->mmio_nvme + NVME_REG_CC);
++		csts = readl(anv->mmio_nvme + NVME_REG_CSTS);
++	}
+ 
+ 	/*
+ 	 * The first Identify runs while the controller is CONNECTING.  Poll the
+diff --git a/drivers/soc/apple/rtkit.c b/drivers/soc/apple/rtkit.c
+index 3b821415d54d8..a391ab099a5db 100644
+--- a/drivers/soc/apple/rtkit.c
++++ b/drivers/soc/apple/rtkit.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "rtkit-internal.h"
++#include <linux/sched/mm.h>
+ #include <linux/of.h>
+ 
+ #include <linux/jiffies.h>
+@@ -725,6 +726,8 @@ static void apple_rtkit_crashlog_rx(struct apple_rtkit *rtk, u64 msg)
+ 	u8 type = FIELD_GET(APPLE_RTKIT_SYSLOG_TYPE, msg);
+ 	u8 *bfr __free(kfree) = NULL;
+ 	struct apple_rtkit_crashlog_header header;
++	unsigned int noio;
++	int ret;
+ 
+ 	if (type != APPLE_RTKIT_CRASHLOG_CRASH) {
+ 		dev_warn(rtk->dev, "RTKit: Unknown crashlog message: %llx\n",
+@@ -733,8 +736,12 @@ static void apple_rtkit_crashlog_rx(struct apple_rtkit *rtk, u64 msg)
+ 	}
+ 
+ 	if (!rtk->crashlog_buffer.size) {
+-		if (apple_rtkit_common_rx_get_buffer(rtk, &rtk->crashlog_buffer,
+-						     APPLE_RTKIT_EP_CRASHLOG, msg))
++		/* Wallace: the buffer request shares this handler; no I/O reclaim here either. */
++		noio = memalloc_noio_save();
++		ret = apple_rtkit_common_rx_get_buffer(rtk, &rtk->crashlog_buffer,
++						       APPLE_RTKIT_EP_CRASHLOG, msg);
++		memalloc_noio_restore(noio);
++		if (ret)
+ 			goto unmapped;
+ 		/*
+ 		 * In a session that went through the handshake, the first
+@@ -771,12 +778,22 @@ static void apple_rtkit_crashlog_rx(struct apple_rtkit *rtk, u64 msg)
+ 		return;
+ 	}
+ 
++	/*
++	 * Wallace (T6040 NVMe root): mark the co-processor crashed before
++	 * anything that can block, so its client stops talking to it, and copy
++	 * the log without I/O reclaim: when the crashed co-processor is ANS and
++	 * the root file system lives on it, a GFP_KERNEL allocation can wait on
++	 * writeback that never completes, and the crash goes unreported.
++	 */
++	rtk->crashed = true;
++	noio = memalloc_noio_save();
++
+ 	/*
+ 	 * create a shadow copy here to make sure the co-processor isn't able
+ 	 * to change the log while we're dumping it. this also ensures
+ 	 * the buffer is in normal memory and not iomem for e.g. the SMC
+ 	 */
+-	bfr = kzalloc(rtk->crashlog_buffer.size, GFP_KERNEL);
++	bfr = kzalloc(rtk->crashlog_buffer.size, GFP_KERNEL | __GFP_NOWARN);
+ 	if (bfr) {
+ 		apple_rtkit_memcpy(rtk, bfr, &rtk->crashlog_buffer, 0,
+ 				   rtk->crashlog_buffer.size);
+@@ -786,7 +803,7 @@ static void apple_rtkit_crashlog_rx(struct apple_rtkit *rtk, u64 msg)
+ 			"RTKit: Couldn't allocate crashlog shadow buffer\n");
+ 	}
+ 
+-	rtk->crashed = true;
++	memalloc_noio_restore(noio);
+ 	if (rtk->ops->crashed)
+ 		rtk->ops->crashed(rtk->cookie, bfr, bfr ? rtk->crashlog_buffer.size : 0);
+ 	return;
+

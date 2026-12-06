@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * bundle-2e marker only: the 2d DT with a model string naming the kernel-only 2e features
+ * (T6040_S2IDLE_KBD_WAKE: AIC SKIP_SET_WAKE + dockchannel-hid wake IRQ; T6040_NVME_S2IDLE_KEEP_ANS:
+ * ANS stays up across s2idle, queues frozen). Inert until someone runs `echo freeze > /sys/power/state`
+ * (CJ-attended only). No node changes.
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd-hwmon-pmurtc-ro-smcinput.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon, PMU SPMI + SMC RTC read-only, SMC lid/power input, s2idle kbd wake + NVMe keep-ANS]";
+};

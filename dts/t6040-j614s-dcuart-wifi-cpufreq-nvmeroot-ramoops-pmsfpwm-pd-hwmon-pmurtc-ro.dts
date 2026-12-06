@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * bundle-2b (CJ's additive chain, 2026-11-02): the hwmon daily DT (5032) plus the PMU SPMI +
+ * SMC RTC read-only changes from ...-pd-pmurtc-ro.dts (9ccfd79, SPMI_SAFETY.md Entry 2):
+ * nub_spmi0 on, its abbey nvmem provider pmic@e "read-only" (the nvmem core refuses every cell
+ * write: rtc set_time, RTC_SYSTOHC, hwclock -w), smc rtc on, smc reboot still disabled.
+ * One addition over 9ccfd79: nub_spmi0 carries its pmgr power domain, as the reviewed 305 fixture
+ * does for both SPMI nubs (305 runs 1/2 hung at the first spmi-apple MMIO into an ungated nub).
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm-pd-hwmon.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand, SMC hwmon, PMU SPMI + SMC RTC read-only]";
+};
+
+&nub_spmi0 {
+	power-domains = <&ps_nub_spmi0>;
+	status = "okay";
+};
+
+&pmu1 {
+	read-only;
+};
+
+&smc_rtc {
+	status = "okay";
+};
+
+&smc_reboot {
+	status = "disabled";
+};

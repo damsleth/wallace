@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Ticket 5047 (bundle-1): the 5034 daily DT (NVMe root, ramoops, PMS FPWM untouched)
+ * plus the ticket-305 right-port PD endpoint, so the SPMI write-window experiment
+ * (patches/t6040-tipd-spmi-write-window.patch) can run on the daily root.
+ *
+ * The nub_spmi_a1/hpm2 block is copied unchanged from the reviewed 305 fixture
+ * (t6040-j614s-dcuart-usb2-native-right-pd.dts, 3008/3009): exactly one HPM, right-port
+ * hpm2 at translated 0x509198000, SID 0x0c, no interrupts (500 ms polling), power-role
+ * source / data-role host, ps_nub_spmi_a1 as its power domain. The system-PMU SPMI bus
+ * (nub_spmi0) stays disabled, as in 5034 (SPMI_SAFETY.md). NVMe stays ENABLED (it is
+ * the root). The kernel does not bind hpm2 at boot (tps6598x.bind=0 by default): the
+ * SPMI controller probes, the PD driver only after the hand bind.
+ */
+
+#include "t6040-j614s-dcuart-wifi-cpufreq-nvmeroot-ramoops-pmsfpwm.dts"
+#include <dt-bindings/spmi/spmi.h>
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [NVMe root, ramoops, PMS FPWM untouched, hpm2 PD endpoint, bind by hand]";
+};
+
+&soc {
+	nub_spmi_a1: spmi@509198000 {
+		compatible = "apple,t6040-spmi", "apple,spmi";
+		reg = <0x5 0x09198000 0x0 0x4000>;
+		power-domains = <&ps_nub_spmi_a1>;
+		#address-cells = <2>;
+		#size-cells = <0>;
+		status = "okay";
+
+		/* ADT /arm-io/nub-spmi-a1/hpm2: the RIGHT Type-C port. */
+		hpm2: usb-pd@c {
+			compatible = "usbc,sn201202x,spmi";
+			reg = <0xc SPMI_USID>;
+
+			typec_right: connector {
+				compatible = "usb-c-connector";
+				power-role = "source";
+				data-role = "host";
+			};
+		};
+	};
+};

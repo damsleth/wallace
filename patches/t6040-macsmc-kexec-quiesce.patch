@@ -1,0 +1,65 @@
+diff --git a/drivers/mfd/macsmc.c b/drivers/mfd/macsmc.c
+index fd34dae..f8e0382 100644
+--- a/drivers/mfd/macsmc.c
++++ b/drivers/mfd/macsmc.c
+@@ -9,6 +9,7 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/io.h>
++#include <linux/kexec.h>
+ #include <linux/ioport.h>
+ #include <linux/math.h>
+ #include <linux/mfd/core.h>
+@@ -483,6 +484,44 @@ static int apple_smc_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * kexec only. Without this the SMC stays in RTKit power state ON with our
++ * session, and the next kernel's apple_rtkit_wake() waits for a HELLO that a
++ * running SMC never sends (probe fails with -ETIME). Quiesce it the same way
++ * the unbind path does, so the next kernel can wake it.
++ *
++ * Not on normal reboot or poweroff: macsmc-reboot writes MBSE from its final
++ * handlers, after device_shutdown(), and needs a live SMC.
++ * Never SLEEP or OFF here: the SMC runs power, charging and fans.
++ * kexec_in_progress is not exported, so a modular build does nothing.
++ */
++static bool apple_smc_kexec_in_progress(void)
++{
++#ifndef MODULE
++	return kexec_in_progress;
++#else
++	return false;
++#endif
++}
++
++static void apple_smc_shutdown(struct platform_device *pdev)
++{
++	struct apple_smc *smc = platform_get_drvdata(pdev);
++	int ret;
++
++	if (!apple_smc_kexec_in_progress() || !smc || !smc->rtk)
++		return;
++
++	mutex_lock(&smc->mutex);
++	if (apple_rtkit_is_running(smc->rtk)) {
++		ret = apple_rtkit_quiesce(smc->rtk);
++		dev_info(smc->dev, "kexec: SMC RTKit quiesced (%d)\n", ret);
++	} else {
++		dev_info(smc->dev, "kexec: SMC RTKit not running, left as is\n");
++	}
++	mutex_unlock(&smc->mutex);
++}
++
+ static const struct of_device_id apple_smc_of_match[] = {
+ 	{ .compatible = "apple,t8103-smc" },
+ 	{ .compatible = "apple,smc" },
+@@ -496,6 +535,7 @@ static struct platform_driver apple_smc_driver = {
+ 		.of_match_table = apple_smc_of_match,
+ 	},
+ 	.probe = apple_smc_probe,
++	.shutdown = apple_smc_shutdown,
+ };
+ module_platform_driver(apple_smc_driver);
+ 

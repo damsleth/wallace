@@ -1,0 +1,37 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] chickens: 5015 diagnostic CYC_OVRD WFI mode 2 on M4 (T6040_CYC_OVRD_WFI_UP)
+
+Build-time option for Wallace 5015. M4 lacks apple_sysregs_unlocked, so
+init_cpu never writes CYC_OVRD and every core runs WFI mode 0 (read on
+cpu0/1/5, 5010 run3). On M1-M3 m1n1 sets FIQ/IRQ mode 0, WFI mode 2 ("up",
+clock-gate only) and leaves retention on, which is why plain Linux WFI idle
+is safe there. With T6040_CYC_OVRD_WFI_UP defined, do
+the same on chips without the flag. Only after the proxy write+readback
+(t6040-proxy-wfi-retention.py --cyc-ovrd-mode2) showed that mode 2 sticks.
+Unset by default; no change to normal builds.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+--- a/src/chickens.c	2026-11-02 13:46:26.882328710 +0000
++++ b/src/chickens.c	2026-11-02 13:46:26.899327522 +0000
+@@ -256,6 +256,20 @@
+                      CYC_OVRD_DISABLE_WFI_RET,
+                  CYC_OVRD_FIQ_MODE(0) | CYC_OVRD_IRQ_MODE(0) | CYC_OVRD_WFI_MODE(2));
+     }
++#ifdef T6040_CYC_OVRD_WFI_UP
++    /*
++     * Wallace 5015: M4 has no apple_sysregs_unlocked, so
++     * CYC_OVRD stays 0 (WFI mode 0, no override) and WFI on an m1n1-started
++     * secondary loses state. Apply the M1-M3 setting anyway. Diagnostic build
++     * only, after a proxy write+readback showed mode 2 sticks.
++     */
++    else {
++        reg_mask(SYS_IMP_APL_CYC_OVRD,
++                 CYC_OVRD_FIQ_MODE_MASK | CYC_OVRD_IRQ_MODE_MASK | CYC_OVRD_WFI_MODE_MASK |
++                     CYC_OVRD_DISABLE_WFI_RET,
++                 CYC_OVRD_FIQ_MODE(0) | CYC_OVRD_IRQ_MODE(0) | CYC_OVRD_WFI_MODE(2));
++    }
++#endif
+ 
+     // Enable branch prediction state retention across ACC sleep
+     if (cpu_features->acc_cfg) {

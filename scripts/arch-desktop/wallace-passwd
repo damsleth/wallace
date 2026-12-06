@@ -1,0 +1,12 @@
+#!/bin/sh
+# Set cj's password and keep it across Arch root rebuilds (CJ, 2026-11-08). The hash goes to
+# /root/.wallace/cj.passwd-hash in the shared home image (root-only, mode 0600), and
+# wallace-home-cj.service re-applies it at boot. A password enables the greeter login and the
+# screen lock (wallace-lock refuses to lock an account without one). sudo needs none.
+set -eu
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+passwd cj
+install -d -m 0700 /root/.wallace
+umask 077
+getent shadow cj | cut -d: -f2 > /root/.wallace/cj.passwd-hash
+echo "saved; it survives root rebuilds"

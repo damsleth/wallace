@@ -1,0 +1,43 @@
+From 520e837b3cad4bd7e4a195b4ad14dd34c88062e3 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Fri, 6 Nov 2026 00:43:13 +0100
+Subject: [PATCH 08/11] drm/asahi: g17: 25G83: match macOS fast-die caps
+ (110/80 C)
+
+The power-state words at +0xc8/+0xcc cap the GPU firmware's fast-die
+target and release: on a new dynamic target T the firmware sets
+target = min(T, +0xc8) and release = min(target - 5.00 C, +0xcc).
+macOS 26.5 (AGXG16X, G16S core 0x1c) writes 11000/8000 here, the
+same 110/80 C as the power configuration's fast-die block that this
+file already carries. 10100/9600 capped the target 9 C lower and left
+5 C of hysteresis instead of 30 C.
+
+Wallace rig experiment, not yet run: boot equivalence on J614s with
+the 26.5.2 GPU firmware.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit ab898b88019bfd29171ba1e78f3574becf564d32)
+---
+ drivers/gpu/drm/asahi/g17/fw/initdata/v25g83.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/asahi/g17/fw/initdata/v25g83.rs b/drivers/gpu/drm/asahi/g17/fw/initdata/v25g83.rs
+index 863a90fc52a34..6022b7c723bcf 100644
+--- a/drivers/gpu/drm/asahi/g17/fw/initdata/v25g83.rs
++++ b/drivers/gpu/drm/asahi/g17/fw/initdata/v25g83.rs
+@@ -659,6 +659,12 @@ pub(crate) const AON_TABLE: [u32; 9] = [
+ ];
+ 
+ /// Nonzero words of the power-state object. The fast-die limiter reads its target
+-/// (`+0xc8`, 101.00 °C) and release (`+0xcc`, 96.00 °C) temperatures in 0.01 °C; left at zero
++/// (`+0xc8`, 110.00 °C) and release (`+0xcc`, 80.00 °C) temperatures in 0.01 °C; left at zero
+ /// the limit is 0 °C and the GPU stays at its lowest state whenever the PMP runs.
+-pub(crate) const POWER_STATE_WORDS: Words = &[(0xc8, 10_100, 1), (0xcc, 9_600, 1)];
++///
++/// Wallace: these are ceilings. On a new dynamic target T the firmware sets the power
++/// configuration's target to min(T, +0xc8) and its release to min(target - 5.00 °C, +0xcc).
++/// macOS 26.5 (AGXG16X, G16S) writes 110.00/80.00 °C here, the same values as the power
++/// configuration's fast-die block; 101/96 capped the target 9 °C lower and left 5 °C of
++/// hysteresis instead of 30 °C.
++pub(crate) const POWER_STATE_WORDS: Words = &[(0xc8, 11_000, 1), (0xcc, 8_000, 1)];
+

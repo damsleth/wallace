@@ -1,0 +1,95 @@
+From 31167219ec8ff12695df6b0a98486eba0c9d53ac Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 17:56:00 +0000
+Subject: [PATCH 10/11] pmdomain: apple: pmp-report: keep sleep-retained
+ entries on in system sleep
+
+drm/asahi has no system sleep callbacks on T604x, so in suspend-to-idle
+genpd sees the GPU idle and powers off its domains in the noirq phase.
+The GPU's PMGR domain is apple,always-on, but the PMP report entry it
+depends on (pmp-gfx) is not, so its request would be withdrawn under
+running GPU firmware.
+
+Give report entries the same apple,sleep-retained contract as
+pmgr-pwrstate: an entry with the property refuses power-off (-EBUSY,
+genpd then keeps it on) between its suspend_late and resume_early
+callbacks, which bracket genpd's noirq power-off and power-on. Runtime
+behaviour is unchanged. The property is set only on pmp-gfx, in the DT
+variant used for the first s2idle tests.
+
+Mechanism as Aurora's pmgr-pwrstate sleep_retained (T8132 GPU).
+Wallace ticket 2019.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/pmdomain/apple/pmp-report.c | 34 +++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-report.c
+index b3dceb84afa5a..9106e55b023e0 100644
+--- a/drivers/pmdomain/apple/pmp-report.c
++++ b/drivers/pmdomain/apple/pmp-report.c
+@@ -1536,6 +1536,14 @@ struct apple_pmp_report_entry {
+ 	/* Withdrawn for system sleep (apple,release-for-sleep), and now so. */
+ 	bool sleep_release;
+ 	bool released;
++	/*
++	 * Kept on through system sleep (apple,sleep-retained): a live
++	 * coprocessor (the GPU firmware for pmp-gfx) depends on this request,
++	 * and its driver does not stop it for sleep. @system_sleep is set from
++	 * suspend_late to resume_early, around genpd's noirq power-off.
++	 */
++	bool sleep_retained;
++	bool system_sleep;
+ 	/*
+ 	 * With @dvfs, the SOC-DEV-DVFS entry this soc-device's performance
+ 	 * request lives in, and the request word written while powered.
+@@ -1748,7 +1756,27 @@ static int apple_pmp_report_entry_resume_noirq(struct device *dev)
+ 	return ret;
+ }
+ 
++static int apple_pmp_report_entry_suspend_late(struct device *dev)
++{
++	struct apple_pmp_report_entry *ent = dev_get_drvdata(dev);
++
++	if (ent)
++		WRITE_ONCE(ent->system_sleep, true);
++	return 0;
++}
++
++static int apple_pmp_report_entry_resume_early(struct device *dev)
++{
++	struct apple_pmp_report_entry *ent = dev_get_drvdata(dev);
++
++	if (ent)
++		WRITE_ONCE(ent->system_sleep, false);
++	return 0;
++}
++
+ static const struct dev_pm_ops apple_pmp_report_entry_pm_ops = {
++	LATE_SYSTEM_SLEEP_PM_OPS(apple_pmp_report_entry_suspend_late,
++				 apple_pmp_report_entry_resume_early)
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(apple_pmp_report_entry_suspend_noirq,
+ 				  apple_pmp_report_entry_resume_noirq)
+ };
+@@ -1760,6 +1788,11 @@ static int apple_pmp_report_entry_power_on(struct generic_pm_domain *genpd)
+ 
+ static int apple_pmp_report_entry_power_off(struct generic_pm_domain *genpd)
+ {
++	struct apple_pmp_report_entry *ent = genpd_to_apple_pmp_report_entry(genpd);
++
++	/* As pmgr-pwrstate's sleep_retained: genpd then keeps the domain on. */
++	if (ent->sleep_retained && READ_ONCE(ent->system_sleep))
++		return -EBUSY;
+ 	return apple_pmp_report_entry_set_state(genpd, false);
+ }
+ 
+@@ -1826,6 +1859,7 @@ static int apple_pmp_report_entry_probe(struct platform_device *pdev)
+ 		ent->no_ack = of_property_read_bool(node, "apple,no-ack");
+ 	}
+ 	ent->sleep_release = of_property_read_bool(node, "apple,release-for-sleep");
++	ent->sleep_retained = of_property_read_bool(node, "apple,sleep-retained");
+ 	if (of_property_present(node, "apple,dvfs")) {
+ 		u32 dvfs[2];
+ 
+

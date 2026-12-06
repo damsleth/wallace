@@ -1,0 +1,56 @@
+#!/bin/busybox sh
+# Ticket 5047: SMP idle self-test for a kexec'd kernel (cmdline wallace.smptest=1), run by the
+# NVMe-root /init INSTEAD of mounting anything. Kernel 2 after kexec has no SMC, MTP or WiFi
+# (5021), so the result goes to the screen (tty0) and ttydc0, and the machine stays here.
+# It never touches storage and never reboots: CJ reads the verdict, then power-cycles or
+# reboots back into the enrolled object.
+#
+# Plan: 3 rounds of 40 s all-CPU busy load then 40 s idle (idle entry/exit is what used to
+# kill secondaries). After every phase: online CPUs, rwfi_lost, Oops/BUG count.
+BB=/bin/busybox
+out() {
+    for t in /dev/tty0 /dev/ttydc0 /dev/ttyDC0; do echo "$*" >"$t" 2>/dev/null; done
+    echo "smptest: $*" >/dev/kmsg 2>/dev/null
+}
+faults() { "$BB" dmesg 2>/dev/null | "$BB" grep -c -E 'Internal error|Unable to handle|BUG:|soft lockup|rcu_.*stall'; }
+status() {
+    out "[$1] up=$("$BB" cut -d' ' -f1 /proc/uptime)s online=$("$BB" cat /sys/devices/system/cpu/online 2>/dev/null) faults=$(faults)"
+    [ -r /sys/module/idle/parameters/rwfi_lost ] && out "[$1] rwfi_lost=$("$BB" cat /sys/module/idle/parameters/rwfi_lost)"
+}
+
+out "=== WALLACE SMPTEST (ticket 5047) $("$BB" uname -r) ==="
+out "cmdline: $("$BB" cat /proc/cmdline)"
+n=$("$BB" grep -c '^processor' /proc/cpuinfo)
+out "CPUs in /proc/cpuinfo: $n   $("$BB" dmesg | "$BB" grep -o 'Brought up [0-9]* node, [0-9]* CPUs' | "$BB" tail -1)"
+status start
+i=1
+while [ "$i" -le 3 ]; do
+    pids=""
+    c=0
+    while [ "$c" -lt "$n" ]; do
+        "$BB" sh -c 'while :; do :; done' &
+        pids="$pids $!"
+        c=$((c + 1))
+    done
+    "$BB" sleep 40
+    # shellcheck disable=SC2086
+    "$BB" kill $pids 2>/dev/null
+    wait 2>/dev/null
+    status "round $i busy"
+    "$BB" sleep 40
+    status "round $i idle"
+    i=$((i + 1))
+done
+f=$(faults)
+if [ "$n" -gt 1 ] && [ "$f" -eq 0 ]; then
+    out "=== SMPTEST PASS: $n CPUs, 3 busy/idle rounds, no faults ==="
+else
+    out "=== SMPTEST FAIL: CPUs=$n faults=$f (see dmesg below) ==="
+    "$BB" dmesg | "$BB" grep -E 'Internal error|Unable to handle|BUG:|lockup|stall' | "$BB" tail -20 |
+        while read -r l; do out "$l"; done
+fi
+# Stay up and keep reporting so the verdict stays on screen; idle in between.
+while :; do
+    "$BB" sleep 60
+    status idle
+done

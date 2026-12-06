@@ -1,0 +1,69 @@
+{
+  "package": "Project Wallace mascot/logo assets",
+  "version": "0.1-current-iteration",
+  "basis": "latest reference board in conversation",
+  "format": "raster",
+  "status": "concept / work in progress",
+  "files": [
+    {
+      "path": "README.md",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "artwork/logo-bird-silhouette-colored-transparent-provisional.png",
+      "role": "provisional automatic background extraction"
+    },
+    {
+      "path": "artwork/logo-bird-silhouette-colored.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "artwork/mascot-display-pose-transparent-provisional.png",
+      "role": "provisional automatic background extraction"
+    },
+    {
+      "path": "artwork/mascot-display-pose.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "artwork/mascot-perched-on-branch-transparent-provisional.png",
+      "role": "provisional automatic background extraction"
+    },
+    {
+      "path": "artwork/mascot-perched-on-branch.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "docs/palette.json",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "icons/mascot-badge.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "icons/mascot-head-on-teal.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "icons/simple-bird-on-teal.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "reference/expressions-all.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "reference/prior-clean-plumage-detail.webp",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "reference/turnaround-all-views.png",
+      "role": "cropped raster illustration or reference"
+    },
+    {
+      "path": "source/wallace-current-identity-board.png",
+      "role": "source raster reference"
+    }
+  ]
+}

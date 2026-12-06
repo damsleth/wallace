@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace GPU test, stage C on the Aurora 7.3 base: stage B plus the GPU and its GFX mailbox
+ * (gpu power-domains = <&pmp_gfx>, apple,clpc = <&clpc>, from Aurora's t6040.dtsi). Needs m1n1
+ * 9febe9be (the gate-2-proven T6040 GPU fill: OPPs, calibration, six reserved regions,
+ * handoff-version 2) and the kernel's 26.5.2 firmware row. MCC stays disabled: it waits for the display, which stays off,
+ * and the GPU driver does not use it. Everything else is as in profile 1. Attended rig step
+ * (scope hazard 5).
+ */
+
+#include "t6040-j614s-wallace-gpu-pmc.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace GPU test C: GPU 26.5.2 row, PMP, PMC/CLPC]";
+};
+
+&agx_mbox { status = "okay"; };
+&gpu { status = "okay"; };

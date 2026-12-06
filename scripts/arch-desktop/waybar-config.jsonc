@@ -1,0 +1,69 @@
+// Wallace waybar for niri (tickets 5051, 5054, 5058, 5059, 5063), installed as
+// /etc/xdg/waybar/config.jsonc. A ~/.config/waybar/config.jsonc overrides it.
+{
+    "layer": "top",
+    "position": "top",
+    "height": 28,
+    "modules-left": ["niri/workspaces", "niri/window"],
+    "modules-center": ["clock"],
+    "modules-right": ["wireplumber", "network", "bluetooth", "backlight", "power-profiles-daemon", "battery", "tray"],
+
+    "niri/window": { "max-length": 60 },
+    "clock": {
+        "format": "{:%a %d. %b %H:%M}",
+        "tooltip-format": "<tt>{calendar}</tt>",
+        "locale": "nb_NO.UTF-8"
+    },
+    "wireplumber": {
+        "format": "{icon} {volume}%",
+        "format-muted": "󰝟 muted",
+        "format-icons": ["󰕿", "󰖀", "󰕾"],
+        "on-click": "pavucontrol",
+        "on-click-right": "wallace-keys vol mute",
+        "max-volume": 100
+    },
+    "network": {
+        "format-wifi": "󰖩 {essid} {signalStrength}%",
+        "format-ethernet": "󰈀 {ipaddr}",
+        "format-disconnected": "󰖪 offline",
+        "tooltip-format": "{ifname} {ipaddr}/{cidr} via {gwaddr}",
+        "on-click": "foot -e nmtui"
+    },
+    "bluetooth": {
+        "format": "󰂯 {status}",
+        "format-disabled": "󰂲 off",
+        "format-connected": "󰂱 {device_alias}",
+        "format-connected-battery": "󰂱 {device_alias} {device_battery_percentage}%",
+        "on-click": "foot -e bluetui"
+    },
+    "backlight": {
+        // Hidden until a panel backlight device exists (ticket 5043).
+        "format": "󰃠 {percent}%",
+        "on-scroll-up": "wallace-keys bright up",
+        "on-scroll-down": "wallace-keys bright down"
+    },
+    "power-profiles-daemon": {
+        "format": "{icon}",
+        "tooltip-format": "Power profile: {profile}\nDriver: {driver}",
+        "format-icons": {
+            "default": "󰾅",
+            "performance": "󰓅",
+            "balanced": "󰾅",
+            "power-saver": "󰾆"
+        }
+    },
+    "battery": {
+        // macsmc-battery (ticket 5063).
+        "states": { "warning": 20, "critical": 8 },
+        "events": {
+            "on-discharging-warning": "notify-send -u normal 'Low battery' 'Connect power soon'",
+            "on-discharging-critical": "notify-send -u critical 'Critical battery' 'Connect power now'"
+        },
+        "format": "{icon} {capacity}%",
+        "format-charging": "󰂄 {capacity}%",
+        "format-plugged": "󰚥 {capacity}%",
+        "format-icons": ["󰁺", "󰁼", "󰁾", "󰂀", "󰁹"],
+        "tooltip-format": "{timeTo}, {power} W"
+    },
+    "tray": { "spacing": 8 }
+}

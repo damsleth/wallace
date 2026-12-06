@@ -1,0 +1,52 @@
+#!/bin/sh
+# OpenRC local.d or systemd oneshot (2000). Reads only the mtdNro node named
+# m1n1_stage2.log, never a writable MTD node. No matching MTD is a no-op.
+# Save one mode-0600 log per boot and retain the ten most recent saves. The
+# sequence comes from the filenames because the RTC can be unset.
+
+DIR=${WALLACE_M1N1_LOG_DIR:-/var/log/m1n1}
+log() {
+    msg="wallace-m1n1-log: $*"
+    if [ -c /dev/kmsg ]; then printf '%s\n' "$msg" 2>/dev/null >/dev/kmsg || :; fi
+    printf '%s\n' "$msg"
+}
+fail() { log "$*"; exit 1; }
+
+[ -r /proc/mtd ] || exit 0
+mtd=$(awk '$1 ~ /^mtd[0-9]+:$/ && NF == 4 && $4 == "\"m1n1_stage2.log\"" {
+    sub(/:$/, "", $1); node = $1; ++n
+} END { if (n > 1) exit 1; print node }' /proc/mtd) || fail 'cannot identify a unique stage2 MTD'
+[ -n "$mtd" ] || exit 0
+dev=/dev/${mtd}ro
+[ -c "$dev" ] || fail "$dev missing; not saved"
+boot=$(cat /proc/sys/kernel/random/boot_id) || fail 'cannot read boot ID'
+[ -n "$boot" ] || fail 'empty boot ID'
+
+umask 077
+mkdir -p "$DIR" || fail "cannot create $DIR"
+logs=$(
+    for path in "$DIR"/stage2-*-*.log; do
+        [ -f "$path" ] || continue
+        name=${path##*/}
+        n=${name#stage2-}; n=${n%%-*}
+        case $n in (''|*[!0-9]*) continue ;; esac
+        printf '%s\n' "$name"
+    done | LC_ALL=C sort -t- -k2,2n
+) || fail 'cannot enumerate saved logs'
+keep=10
+if ! printf '%s\n' "$logs" | grep -q -- "-$boot\\.log$"; then
+    last=$(printf '%s\n' "$logs" | tail -n 1)
+    n=${last#stage2-}; n=${n%%-*}
+    n=$(awk -v n="${n:-0}" 'BEGIN { printf "%05d", n + 1 }') || fail 'cannot number the next log'
+    out=$DIR/stage2-$n-$boot.log
+    tmp=$(mktemp "$DIR/.stage2.XXXXXX") || fail "cannot stage log in $DIR"
+    trap 'rm -f -- "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    tr -d '\000' <"$dev" >"$tmp" && [ -s "$tmp" ] || fail "read of $dev failed or was empty; not saved"
+    mv -f -- "$tmp" "$out" || fail "cannot publish $out"
+    log "saved $out ($(wc -l <"$out") lines)"
+    keep=9 # The new log was not in the original list.
+fi
+
+printf '%s\n' "$logs" | awk -v keep="$keep" 'NF { saved[++n]=$0 } END { for (i=1; i<=n-keep; i++) print saved[i] }' |
+    while IFS= read -r name; do rm -f -- "$DIR/$name" || exit 1; done

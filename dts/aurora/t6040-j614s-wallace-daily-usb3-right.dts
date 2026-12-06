@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Ticket 2016, offline trial candidate for daily base 67a6fea7 only.
+ * Inherits the daily profile and J614s PHY trims from profile 2. Never boot without an exact-object review,
+ * the hpm2 first-read dependency and the recorded USB trial gates.
+ *
+ * Only the right port is enabled here; nub_spmi_a0 (including MagSafe and
+ * DebugUSB), the other ports and I2C retimers remain disabled. The kernel's
+ * sn201202x.bind default-off gate and SPMI SLEEP refusal must be retained.
+ */
+#include "t6040-j614s-wallace-daily.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace USB3 right-port offline trial]";
+};
+
+&nub_spmi_a1 { status = "okay"; };
+&atcphy2 { status = "okay"; };
+&atcphy2_mbox { status = "okay"; };
+&dwc3_2_dart_0 { status = "okay"; };
+&dwc3_2_dart_1 { status = "okay"; };
+&dwc3_2 { status = "okay"; };

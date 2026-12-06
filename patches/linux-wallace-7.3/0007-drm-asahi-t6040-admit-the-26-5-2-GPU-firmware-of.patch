@@ -1,0 +1,54 @@
+From 8921eb31a117df54f01598579eaed3ebe31f9e39 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 3 Nov 2026 07:30:09 +0100
+Subject: [PATCH 07/11] drm/asahi: t6040: admit the 26.5.2 GPU firmware of
+ Wallace's J614s (V25G83 ABI)
+
+Wallace test branch only, never upstream. Our J614s pairs Linux with the
+macOS 26.5.2 stub (iBoot mBoot-18000.121.3), whose GFX image is not one of
+the three admitted 25G83 images. Add a separate Build row for it:
+
+- digest 247e5ee6... (normalized loaded TEXT);
+- TEXT 0x60000 and DATA 0x138000 (ADT);
+- variant V25G83.
+
+The proposed ABI remains a hypothesis until an attended hardware trial.
+The 25G83 row is unchanged.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 009c178d4b1112abd4adb9003077cc9eb801c36a)
+---
+ drivers/gpu/drm/asahi/hw/t6040.rs | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/gpu/drm/asahi/hw/t6040.rs b/drivers/gpu/drm/asahi/hw/t6040.rs
+index d531e20c7e9f9..3da1f2027f832 100644
+--- a/drivers/gpu/drm/asahi/hw/t6040.rs
++++ b/drivers/gpu/drm/asahi/hw/t6040.rs
+@@ -100,6 +100,25 @@ pub(crate) const CONFIG: Config = Config {
+             },
+         ],
+         variant: &fw::variant::V25G83,
++    },
++    // Wallace (not upstream): the macOS 26.5.2 stub (iBoot mBoot-18000.121.3).
++    // The V25G83 ABI remains a hypothesis pending a hardware trial.
++    // The digest identifies the firmware image.
++    fw::variant::Build {
++        os_version: [26, 5, 2],
++        name: "macOS 26.5.2 (iBoot mBoot-18000.121.3; Wallace: ABI per firmware analysis)",
++        images: &[crate::fwid::FirmwareBuild {
++            name: "Apple GFX 26.5.2 for T6040 (normalized loaded image, Wallace J614s)",
++            text_size: 0x60000,
++            data_size: 0x138000,
++            entropy: [0x5983a, 0x5991d],
++            text_sha256: [
++                0x24, 0x7e, 0x5e, 0xe6, 0xd7, 0x65, 0x69, 0xb8, 0x64, 0x62, 0xbe, 0x5a, 0x76,
++                0xcd, 0x30, 0xd0, 0x9b, 0x6d, 0x48, 0xe7, 0xc6, 0x60, 0x08, 0xe0, 0x45, 0xab,
++                0xf6, 0xdd, 0x55, 0x1c, 0xd8, 0x81,
++            ],
++        }],
++        variant: &fw::variant::V25G83,
+     }]),
+     // Measured on the 20-core M4 Pro; the alternative below remains experimental.
+     core_layout: CoreLayout {
+

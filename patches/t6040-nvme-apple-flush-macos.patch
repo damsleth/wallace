@@ -1,0 +1,52 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] nvme: apple: macOS-exact Flush TCB (dma_flags 0x20, CDW0 bit 13)
+
+ANS2 answered Flush with status 2 for dma_flags FROM_DEVICE (kernel) and 3
+(m1n1), tickets 5006/211. Try a speculative Flush encoding with dma_flags
+0x20 and CDW0 bit 13; reads and writes remain unchanged.
+
+Default (flush_tcb = 0) is the b4/nvme-fwabi d2bdc9edf encoding (no DMA
+direction without a data transfer; Flush's TCB opcode is 0 anyway), which
+Aurora's T6040 driver also uses. flush_tcb = 0x20 (module parameter, 0644)
+selects the kext-side macOS encoding as a second, speculative try: under the
+SPTM the kext's TCB entry is not the hardware layout.
+/sys/module/nvme_apple/parameters/flush_tcb.
+
+Untested on T6040 hardware. Opt-in (NVME_FLUSH_MACOS=1); see ticket 5023.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -329,6 +329,11 @@ static void apple_nvme_submit_cmd_t8015(struct apple_nvme_queue *q,
+ }
+ 
+ 
++/* T6040 ticket 5023: TCB dma_flags for a data-less Flush; 0x20 also sets SQE CDW0 bit 13. */
++static unsigned int flush_tcb;
++module_param(flush_tcb, uint, 0644);
++MODULE_PARM_DESC(flush_tcb, "T6040: Flush TCB dma_flags (0 = Aurora, default; 0x20 = macOS kext-side, speculative)");
++
+ static void apple_nvme_submit_cmd_t8103(struct apple_nvme_queue *q,
+ 				  struct nvme_command *cmd)
+ {
+@@ -342,7 +347,18 @@ static void apple_nvme_submit_cmd_t8103(struct apple_nvme_queue *q,
+ 	tcb->length = cmd->rw.length;
+ 	tcb->command_id = tag;
+ 
+-	if (nvme_is_write(cmd))
++	if (cmd->common.opcode == nvme_cmd_flush && !cmd->common.dptr.prp1) {
++		/*
++		 * T6040 ticket 5023: try a speculative data-less Flush encoding
++		 * with TCB dma_flags 0x20 and SQE CDW0 bit 13.
++		 * Reads and writes keep the validated 0x01/0x02.
++		 * The default encoding remains unchanged.
++		 * flush_tcb picks the encoding at run time (0 default, 0x20 speculative).
++		 */
++		if (flush_tcb & 0x20)
++			cmd->common.flags |= 0x20;
++		tcb->dma_flags = flush_tcb;
++	} else if (nvme_is_write(cmd))
+ 		tcb->dma_flags = APPLE_ANS_TCB_DMA_TO_DEVICE;
+ 	else
+ 		tcb->dma_flags = APPLE_ANS_TCB_DMA_FROM_DEVICE;

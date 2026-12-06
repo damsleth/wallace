@@ -1,0 +1,52 @@
+From 3748b827981b4aea64f179f0f77978677e092701 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 1 Nov 2026 21:59:47 +0100
+Subject: [PATCH] chickens: make the SIQ_CFG_EL1 value selectable
+ (SIQ_CFG_VALUE, default 2)
+
+Wallace 5015. XNU on T6040 writes SIQ_CFG_EL1 = 0 on every secondary at
+start. m1n1-started M4 secondaries keep the reset value 3, which together
+with S3_1_C15_C7_4 bit 0 clear is the state XNU sets right before its
+power-down WFI. Building with -DT6040_SIQ_CFG -DSIQ_CFG_VALUE=0 writes the
+macOS value, to test whether WFI/WFIT then keep architectural state on the
+secondaries. Default behaviour (2) is unchanged.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ src/chickens.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/chickens.c b/src/chickens.c
+index 1efc81e9..87b99d4f 100644
+--- a/src/chickens.c
++++ b/src/chickens.c
+@@ -108,6 +108,17 @@ const struct midr_part_features features_m3 = {
+     .counter_redirect = true,
+ };
+ 
++/*
++ * Wallace 5015 (WFI state loss on M4 secondaries): the value written when
++ * .siq_cfg is set. Default 2, as on M1-M3. XNU on T6040 writes 0 on every
++ * secondary at start; m1n1-started secondaries keep the reset value 3, which
++ * with S3_1_C15_C7_4 bit 0 clear is the state XNU arms right before its
++ * power-down WFI. Build with -DSIQ_CFG_VALUE=0 to test the macOS value.
++ */
++#ifndef SIQ_CFG_VALUE
++#define SIQ_CFG_VALUE 2
++#endif
++
+ // XXX figure out what features are actually available on M4
+ const struct midr_part_features features_m4 = {
+     .sleep_mode = SLEEP_NONE, // XXX probably new mode required
+@@ -242,7 +253,7 @@ void init_cpu(void)
+     if (cpu_features->siq_cfg) {
+         // Enable IRQs (at least necessary on t600x)
+         // XXX 0 causes pathological behavior in EL1, 2 works.
+-        msr(SYS_IMP_APL_SIQ_CFG_EL1, 2);
++        msr(SYS_IMP_APL_SIQ_CFG_EL1, SIQ_CFG_VALUE);
+         sysop("isb");
+     }
+ 
+-- 
+2.56.0
+

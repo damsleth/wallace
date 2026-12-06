@@ -1,0 +1,105 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH 2/2] usb: typec: tipd: bound T6040 LDCM retries
+
+For T6040 bound consecutive failed LDCM commands to three, stop automatic
+liquid-detection retries after three failed refreshes, and report exhaustion.
+Do not change other platforms. A successful command resets the command
+failure budget; rebind is required after that budget is exhausted. A
+successful refresh resets its retry budget.
+
+Do not land or use this patch before the recorded R0 read of 0x74 in the
+305 no-VBUS state. Apply after patch 1 on 67a6fea74d63a978aafbe415fdb6fe79c15a2b90.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index 3fc9868..b4a686f 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -32,6 +32,7 @@
+ #define SN201202X_LDCM_STATE_IDLE	0
+ #define SN201202X_LDCM_RESULT		GENMASK(5, 4)
+ #define SN201202X_LDCM_RETRY_MS		500
++#define SN201202X_LDCM_MAX_TRIES	3
+ 
+ static int regmap_sn201202x_select_reg(struct spmi_device *sdev, u8 reg)
+ {
+@@ -299,13 +300,21 @@ static int sn201202x_ldcm_set_mitigation(void *ctx, bool enable)
+ 	 */
+ 	if (sn->ldcm_mitigation_known && sn->ldcm_mitigated == enable)
+ 		return 0;
++	if (of_machine_is_compatible("apple,t6040") &&
++	    sn->ldcm_failures >= SN201202X_LDCM_MAX_TRIES)
++		return -EIO;
+ 
+ 	/* Successful task completion is the controller's mitigation ACK. */
+ 	ret = tps6598x_exec_cmd_tmo(tps, "LDCM", sizeof(command), &command,
+ 				   0, NULL, 1000, 0);
+ 	sn->ldcm_mitigation_known = !ret;
+-	if (!ret)
++	if (!ret) {
+ 		sn->ldcm_mitigated = enable;
++		sn->ldcm_failures = 0;
++	} else if (of_machine_is_compatible("apple,t6040") &&
++		   ++sn->ldcm_failures == SN201202X_LDCM_MAX_TRIES) {
++		dev_err(tps->dev, "LDCM failed three times; no further commands until rebind\n");
++	}
+ 	return ret;
+ }
+ 
+@@ -377,8 +386,14 @@ static const struct sn201202x_ldcm_ops sn201202x_ldcm_ops = {
+ 
+ static int sn201202x_ldcm_update(struct tps6598x *tps)
+ {
+-	return sn201202x_ldcm_update_state(tps, &sn201202x_ldcm_ops,
+-					   tps->contaminant);
++	struct sn201202x *sn = tps_to_sn(tps);
++	int ret;
++
++	ret = sn201202x_ldcm_update_state(tps, &sn201202x_ldcm_ops,
++					  tps->contaminant);
++	if (!ret)
++		sn->ldcm_retries = 0;
++	return ret;
+ }
+ 
+ /* Measuring, or mitigated without a result yet: wait for the controller. */
+@@ -398,6 +413,13 @@ static void sn201202x_ldcm_retry(struct tps6598x *tps, int ret)
+ {
+ 	struct sn201202x *sn = tps_to_sn(tps);
+ 
++	if (of_machine_is_compatible("apple,t6040") &&
++	    (sn->ldcm_failures >= SN201202X_LDCM_MAX_TRIES ||
++	     ++sn->ldcm_retries >= SN201202X_LDCM_MAX_TRIES)) {
++		dev_err_ratelimited(tps->dev, "liquid-detection retries exhausted: %d\n", ret);
++		return;
++	}
++
+ 	if (!sn201202x_ldcm_pending(ret))
+ 		dev_err_ratelimited(tps->dev,
+ 				    "liquid-detection status unavailable: %d\n", ret);
+@@ -419,10 +441,9 @@ static void sn201202x_ldcm_work(struct work_struct *work)
+ 	/* Apply the cable state again only if the published state changed. */
+ 	if (tps->contaminant != last)
+ 		mod_delayed_work(system_freezable_wq, &sn->cd.resume_work, 0);
+-	mutex_unlock(&tps->lock);
+-
+ 	if (ret)
+ 		sn201202x_ldcm_retry(tps, ret);
++	mutex_unlock(&tps->lock);
+ }
+ 
+ /*
+diff --git a/drivers/usb/typec/tipd/tps6598x.h b/drivers/usb/typec/tipd/tps6598x.h
+index c39feab..9f550ba 100644
+--- a/drivers/usb/typec/tipd/tps6598x.h
++++ b/drivers/usb/typec/tipd/tps6598x.h
+@@ -498,6 +498,8 @@ struct sn201202x {
+ 	bool ldcm_mitigated;
+ 	/* ldcm_mitigated matches the controller (unknown after a reset) */
+ 	bool ldcm_mitigation_known;
++	unsigned int ldcm_failures;
++	unsigned int ldcm_retries;
+ };
+ 
+ extern const struct tipd_data *tipd_hw_variants[];

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 5064 stage 1: conservative overrides for Aurora's CPU thermal zones (t6040-gpu-thermal.dtsi), which a
+ * board file re-adds after the base overlay's /delete-node/ &{/thermal-zones}.
+ * - CPU zones: passive (power allocator) control 100 C (Aurora 115), hot 108 C (120), critical 118 C (125, ADT
+ *   sochot), switch-on 75 C unchanged: act below the rig's 105 C hard line until stage 1 has been seen working.
+ * - sustainable-power: Aurora's are the 16" J616s's (die 51.3 W, P0 25.3, P1 23.9, E 2.1). Stage 1 uses a 30 W die
+ *   budget with the P clusters scaled by 30/51.3 (P0 14.8 W, P1 14.0 W) and E kept at 2.1 W. Placeholder: stage 1
+ *   measures the J614s value.
+ * - GPU zones stay as Aurora (on 90 C, control 101 C, critical 118 C); they shed CPU power only.
+ * - Every cooling map stays on cpu_* only: no fan, GPU or pmc-dcs cooling device, no SMC write.
+ * Generated once by hand-run python (zone list x values); edit the values, not the structure.
+ */
+
+&{/thermal-zones/cpu-die-thermal} { sustainable-power = <30000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-e0-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-e0-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-e0-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-e1-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-e1-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-e1-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-e2-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-e2-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-e2-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-e3-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-e3-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-e3-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p00-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p01-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p02-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p03-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p04-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p05-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p10-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p11-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p12-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p13-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p14-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-critical} { temperature = <118000>; };
+
+&{/thermal-zones/cpu-p15-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-passive} { temperature = <100000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-hot} { temperature = <108000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-critical} { temperature = <118000>; };

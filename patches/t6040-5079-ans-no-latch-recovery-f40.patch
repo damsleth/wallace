@@ -1,0 +1,99 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] pmdomain: apple: exclude J614s ANS from latch recovery
+
+Source record for f40d4a6e331088617e741dd14b5c238102138421, not a
+boot artifact. Avoid the conditional power-off and PS-reset recovery on the
+J614s ANS power domain: its safety for the internal NVMe is not established.
+The ordinary power-on failure unwind and all other domains are unchanged.
+The match is specific to the pinned J614s tree; re-evaluate on DT changes.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/drivers/pmdomain/apple/pmgr-pwrstate.c b/drivers/pmdomain/apple/pmgr-pwrstate.c
+index dce55d2..2149e9e 100644
+--- a/drivers/pmdomain/apple/pmgr-pwrstate.c
++++ b/drivers/pmdomain/apple/pmgr-pwrstate.c
+@@ -75,6 +75,7 @@ struct apple_pmgr_ps {
+ 	bool needs_reset_idle_wait;
+ 	bool strict_state;
+ 	bool wait_parent;
++	bool no_latch_recovery;
+ 	u32 reset_time_us;
+ 	/*
+ 	 * apple,consumer-switched: firmware-owned, but powered off and on by its
+@@ -133,7 +134,7 @@ static int apple_pmgr_ps_clear_latch(struct apple_pmgr_ps *ps, u32 reg, u32 *cur
+ 	int ret;
+ 
+ 	if (ps->system_sleep || ps->wait_parent || ps->strict_state ||
+-	    ps->externally_clocked || !(*cur & APPLE_PMGR_BUSY) ||
++	    ps->externally_clocked || ps->no_latch_recovery || !(*cur & APPLE_PMGR_BUSY) ||
+ 	    FIELD_GET(APPLE_PMGR_PS_ACTUAL, *cur) == APPLE_PMGR_PS_ACTIVE)
+ 		return -ETIMEDOUT;
+ 
+@@ -660,6 +661,12 @@ static int apple_pmgr_ps_probe(struct platform_device *pdev)
+ 
+ 	ps->wait_parent = of_device_is_compatible(node, "apple,t6000-pmgr-pwrstate") &&
+ 			  ps->offset == 0x3c0;
++	/* J614s ANS backs the internal NVMe; PS-reset safety is not established. */
++	ps->no_latch_recovery = of_machine_is_compatible("apple,j614s") &&
++				of_device_is_compatible(node, "apple,t6041-pmgr-pwrstate") &&
++				!strcmp(node->full_name, "power-controller@370") &&
++				!strcmp(node->parent->full_name, "power-management@502280000") &&
++				of_node_is_root(node->parent->parent);
+ 
+ 	ps->genpd.flags |= GENPD_FLAG_IRQ_SAFE;
+ 	ps->genpd.name = name;
+diff --git a/drivers/pmdomain/apple/pmgr-pwrstate-test.c b/drivers/pmdomain/apple/pmgr-pwrstate-test.c
+index 66fb065..650264e 100644
+--- a/drivers/pmdomain/apple/pmgr-pwrstate-test.c
++++ b/drivers/pmdomain/apple/pmgr-pwrstate-test.c
+@@ -18,6 +18,7 @@ struct pmgr_ps_test_reg {
+ 	bool latched;		/* bit 11 latched: on stops at clock-gated, off still reaches 0 */
+ 	bool latch_sticky;	/* not even a PS reset clears it */
+ 	unsigned int reset_writes;	/* writes with the PS reset bit */
++	unsigned int off_writes;
+ };
+ 
+ static int pmgr_ps_test_read(void *ctx, unsigned int reg, unsigned int *val)
+@@ -46,6 +47,9 @@ static int pmgr_ps_test_write(void *ctx, unsigned int reg, unsigned int val)
+ 	u32 parent = r->val & APPLE_PMGR_BUSY;
+ 	u32 actual;
+ 
++	if (FIELD_GET(APPLE_PMGR_PS_TARGET, val) == APPLE_PMGR_PS_PWRGATE)
++		r->off_writes++;
++
+ 	if (val & APPLE_PMGR_PS_RESET) {
+ 		r->reset_writes++;
+ 		if (r->latched && !r->latch_sticky) {
+@@ -296,6 +300,23 @@ static void pmgr_ps_power_on_latch_cleared_test(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, r->auto_writes, 1U);
+ }
+ 
++/* A protected domain must fail the on request without gating or PS reset. */
++static void pmgr_ps_power_on_latch_protected_test(struct kunit *test)
++{
++	struct pmgr_ps_test_reg *r;
++	struct apple_pmgr_ps *ps;
++
++	ps = pmgr_ps_test_domain(test, APPLE_PMGR_PS_PWRGATE, true, &r);
++	ps->no_latch_recovery = true;
++	r->latched = true;
++	KUNIT_EXPECT_EQ(test, apple_pmgr_ps_set(&ps->genpd, APPLE_PMGR_PS_ACTIVE, false),
++			-ETIMEDOUT);
++	KUNIT_EXPECT_EQ(test, r->reset_writes, 0U);
++	KUNIT_EXPECT_EQ(test, r->off_writes, 0U);
++	KUNIT_EXPECT_EQ(test, FIELD_GET(APPLE_PMGR_PS_TARGET, r->val), APPLE_PMGR_PS_ACTIVE);
++	KUNIT_EXPECT_EQ(test, FIELD_GET(APPLE_PMGR_PS_ACTUAL, r->val), APPLE_PMGR_PS_CLKGATE);
++}
++
+ /*
+  * Not in the noirq phase of a system sleep (no PS reset there: it hangs the
+  * T8140). The power-on fails, which genpd ignores in that phase, and the
+@@ -556,6 +577,7 @@ static struct kunit_case pmgr_ps_test_cases[] = {
+ 	KUNIT_CASE(pmgr_ps_power_on_parent_read_error_test),
+ 	KUNIT_CASE(pmgr_ps_power_on_sleep_stuck_test),
+ 	KUNIT_CASE(pmgr_ps_power_on_latch_cleared_test),
++	KUNIT_CASE(pmgr_ps_power_on_latch_protected_test),
+ 	KUNIT_CASE(pmgr_ps_power_on_latch_sleep_test),
+ 	KUNIT_CASE(pmgr_ps_power_on_latch_sticky_test),
+ 	KUNIT_CASE(pmgr_ps_power_on_no_reset_test),

@@ -1,0 +1,28 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] dockchannel-hid: log unhandled COMM events
+
+Unknown COMM events, including the firmware's 0xa2 reset request, are
+currently dropped silently. Log the event byte, length and up to eight
+payload bytes, rate limited. This is diagnostic only; it does not reset or
+reload an interface.
+
+Record only: applies to Wallace Linux f40d4a6e and daily 67a6fea7. It has
+not been built into or tested on a boot object.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+
+--- a/drivers/hid/dockchannel-hid/dockchannel-hid.c
++++ b/drivers/hid/dockchannel-hid/dockchannel-hid.c
+@@ -1201,6 +1201,12 @@
+ 	case EVENT_GPIO_CMD:
+ 		dchid_handle_gpio(dchid, data, length);
+ 		break;
++	default:
++		/* Diagnostic only: name events nobody handles (e.g. 0xa2). */
++		dev_info_ratelimited(dchid->dev,
++				     "unhandled COMM event 0x%02x, %zu bytes: %*ph\n",
++				     *p, length, (int)min_t(size_t, length, 8), p);
++		break;
+ 	}
+ }
+ 

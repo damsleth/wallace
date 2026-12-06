@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * w4's hardware set (daily-sleep-cpuidle) on the newer Aurora tip (727f6fc8, merged into wallace-7.3.3 f40d4a6e).
+ * The tip enables nodes that w4's DT never had on: SIO (its DART, mailbox and sio_cpu domain), the DisplayPort audio
+ * controllers and their DPA domains, uart_p, the PCIe PIODMA engines, DWI and its domain, the AIC timebase view, and
+ * the AOP devmotion6 and als-temp services.
+ * They stay off here so the first window on this base changes the kernel code only, one variable at a time. Turn them
+ * on in a later object, each with a reason. Labels exist only on the 7.3.3+ line: build with MORE_DTBS, never on ce75.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-cpuidle.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3.3 daily on Aurora 727f6fc8: w4 hardware set]";
+};
+
+&sio_dart { status = "disabled"; };
+&sio_mbox { status = "disabled"; };
+&ps_sio_cpu { status = "disabled"; };
+&dpaudio1 { status = "disabled"; };
+&dpaudio2 { status = "disabled"; };
+&ps_dpa_p { status = "disabled"; };
+&ps_dpa1 { status = "disabled"; };
+&ps_dpa2 { status = "disabled"; };
+&ps_uart_p { status = "disabled"; };
+&apcie0_piodma { status = "disabled"; };
+&apcie1_piodma { status = "disabled"; };
+&dwi { status = "disabled"; };
+&ps_dwi { status = "disabled"; };
+&aic_timebase { status = "disabled"; };
+&aop_devmotion { status = "disabled"; };
+&aop_temp { status = "disabled"; };

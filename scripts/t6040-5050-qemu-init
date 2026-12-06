@@ -1,0 +1,28 @@
+#!/bin/busybox sh
+# QEMU-only initramfs bootstrap: load Norwegian keymap, mount target read-only, run payload.
+BB=/bin/busybox
+$BB mount -t devtmpfs devtmpfs /dev
+if ! $BB loadkmap </etc/wallace-no.bmap; then
+    echo BOOTSTRAP_KEYMAP_FAILED
+    $BB poweroff -f
+fi
+echo BOOTSTRAP_KEYMAP_OK
+$BB mount -t proc proc /proc
+$BB mount -t sysfs sysfs /sys
+$BB mount -t tmpfs -o size=2G tmpfs /tmp
+if ! $BB mount -t ext4 -o ro,noload /dev/vda /target; then
+    echo BOOTSTRAP_ROOT_FAILED
+    $BB poweroff -f
+fi
+if ! $BB tar -xf /dev/vdb -C /tmp; then
+    echo BOOTSTRAP_PAYLOAD_FAILED
+    $BB poweroff -f
+fi
+for d in dev proc sys tmp; do $BB mount --bind /$d /target/$d || { echo BOOTSTRAP_BIND_FAILED; $BB poweroff -f; }; done
+$BB chroot /target /usr/bin/sh /tmp/payload/t6040-5050-qemu-guest.sh
+rc=$?
+echo REHEARSAL_EXIT=$rc
+for d in tmp sys proc dev; do $BB umount /target/$d; done
+$BB umount /target
+echo BOOTSTRAP_POWEROFF
+$BB poweroff -f

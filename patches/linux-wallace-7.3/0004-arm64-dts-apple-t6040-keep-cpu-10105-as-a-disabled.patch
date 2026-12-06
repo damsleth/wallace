@@ -1,0 +1,72 @@
+From aba36dc9f9f4b12043266ba6a533d58ef5da7782 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 16:47:02 +0100
+Subject: [PATCH 04/11] arm64: dts: apple: t6040: keep cpu@10105 as a disabled
+ placeholder
+
+Rebased form of 09ca5139dc26 onto Aurora integration/aurora ce759008.
+Upstream 2dd271345f83 now deletes cpu_p05/cpu_p15 on T6040, which suits
+an m1n1 that validates DT CPUs sequentially by MPIDR. Wallace's m1n1
+fills the DT cpu nodes positionally by ADT cpu id; T6040 has no ADT cpu9
+(fused-off 6th P0 core), so without a node at position 9 every later
+node is off by one ("DT CPU 10 MPIDR mismatch: 0x10201 != 0x10200") and
+m1n1 refuses the FDT.
+
+Keep cpu_p05 as a disabled node at position 9 instead of deleting it,
+with the same properties as the old placeholder (no OPP, performance
+domain, capacity or cooling cells) and still out of cpu-map. cpu_p15 is
+the last position and stays deleted. m1n1 prunes disabled nodes.
+
+The CPU order host test now skips disabled cpu nodes; it passes for
+t6040-j614s, t6040-j616s (14 cores) and t6041-j616c (16).
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ arch/arm64/boot/dts/apple/t6040.dtsi | 16 +++++++++++++++-
+ tools/asahi/t604x-cpu-order-tests.py |  5 +++++
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/apple/t6040.dtsi b/arch/arm64/boot/dts/apple/t6040.dtsi
+index bb9e68b23aac3..b6e28d53012fb 100644
+--- a/arch/arm64/boot/dts/apple/t6040.dtsi
++++ b/arch/arm64/boot/dts/apple/t6040.dtsi
+@@ -574,7 +574,21 @@
+ #include "t6040-peripherals.dtsi"
+ 
+ /* The M4 Pro has five cores in each P cluster. */
+-/delete-node/ &cpu_p05;
++/*
++ * Wallace: keep the fused-off 6th P0 core (MPIDR 0x10105, absent from the ADT as
++ * cpu9) as a disabled placeholder instead of deleting it. Wallace's m1n1 fills the
++ * DT cpu nodes positionally by ADT cpu id, so without a node at position 9 every
++ * later node is off by one ("DT CPU 10 MPIDR mismatch: 0x10201 != 0x10200") and
++ * m1n1 refuses the FDT. m1n1 prunes disabled nodes. Not in cpu-map. cpu_p15 is the
++ * last position and can go.
++ */
++&cpu_p05 {
++	status = "disabled";
++	/delete-property/ operating-points-v2;
++	/delete-property/ capacity-dmips-mhz;
++	/delete-property/ performance-domains;
++	/delete-property/ #cooling-cells;
++};
+ /delete-node/ &cpu_p15;
+ 
+ &{/cpus/cpu-map/cluster1} {
+diff --git a/tools/asahi/t604x-cpu-order-tests.py b/tools/asahi/t604x-cpu-order-tests.py
+index 16b1078504da8..f75bd05f45121 100644
+--- a/tools/asahi/t604x-cpu-order-tests.py
++++ b/tools/asahi/t604x-cpu-order-tests.py
+@@ -17,6 +17,11 @@ def get(*options):
+     for node in get('-l').split():
+         if not node.startswith('cpu@'):
+             continue
++        # Wallace: disabled placeholders (T6040 cpu@10105) are pruned by m1n1.
++        status = subprocess.run(['fdtget', '-t', 's', str(dtb), '/cpus/' + node, 'status'],
++                                capture_output=True, text=True).stdout.strip()
++        if status == 'disabled':
++            continue
+         cells = subprocess.check_output(
+             ['fdtget', '-t', 'x', str(dtb), '/cpus/' + node, 'reg'], text=True).split()
+         actual.append((int(cells[0], 16) << 32) | int(cells[1], 16))
+

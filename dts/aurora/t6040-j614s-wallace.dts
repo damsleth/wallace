@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace first profile on the Aurora 7.3 base:
+ * Aurora's J614s DT plus our proven daily choices, and every block our safety rules keep OFF
+ * by default disabled.
+ * Copied into arch/arm64/boot/dts/apple/ by the Aurora kbuild profile; not upstream material.
+ */
+
+#include "t6040-j614s.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace safe profile: no GPU/PMP/AOP/SEP/PD]";
+
+	reserved-memory {
+		/* Our 5019 ramoops region (console 256 KiB, ftrace 256 KiB, records 128 KiB). */
+		ramoops@10300000000 {
+			compatible = "ramoops";
+			reg = <0x103 0x00000000 0x0 0x200000>;
+			no-map;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			record-size = <0x20000>;
+		};
+	};
+};
+
+/*
+ * m1n1 acts on these aliases:
+ * - dcp/disp0/disp0-piodma: the t6040 display carveout path inits the DCP DART and bails ("failed to init DART for 'dcp'",
+ *   "Failed to prepare FDT") -- display stays on simplefb in every Wallace profile, as on our 7.1 daily (no dcp alias).
+ * - pmp: dt_set_pmp() forces pmp status "okay" whenever the alias exists; the GPU profiles re-add it (gpu-pmp.dts).
+ * - sep: dt_set_sep() bails on missing ADT manifests; SEP is off and m1n1 B already reserves SEPFW.
+ */
+/ {
+	aliases {
+		/delete-property/ dcp;
+		/delete-property/ disp0;
+		/delete-property/ disp0-piodma;
+		/delete-property/ pmp;
+		/delete-property/ sep;
+	};
+};
+
+/* DockChannel console on our proven register pair (ADT dockchannel-uart, enable-sw-drain). */
+&dcuart {
+	reg = <0x5 0x0882c000 0 0x4000>, <0x5 0x08828000 0 0x4000>, <0x5 0x0880c000 0 0x4000>;
+	apple,sw-drain;
+	status = "okay";
+};
+
+/* PMU SPMI bus + RTC, read-only (SPMI_SAFETY Entry 2); Aurora's PMU RTC driver writes, so off. */
+&nub_spmi0 {
+	power-domains = <&ps_nub_spmi0>;
+};
+
+&{/spmi@509014000/pmic@e} {
+	read-only;
+};
+
+&pmu_rtc {
+	status = "disabled";
+};
+
+&smc_reboot {
+	status = "disabled";
+};
+
+/* MTP: apple,afe-smc makes the driver write SMC key gp1c (not a permitted key). */
+&mtp_hid {
+	/delete-property/ apple,afe-smc;
+};
+
+/* SMC hwmon read-only: no fan control, no fan-driving thermal zones. */
+&{/smc@50c600000/hwmon/fan-F0Ac} {
+	/delete-property/ apple,fan-target;
+	/delete-property/ apple,fan-mode;
+};
+
+&{/smc@50c600000/hwmon/fan-F1Ac} {
+	/delete-property/ apple,fan-target;
+	/delete-property/ apple,fan-mode;
+};
+
+/delete-node/ &{/thermal-zones};
+
+/* PD: the right-port HPM bus stays off in the first profile (carry 4 not ported; Entry 1). */
+&nub_spmi_a1 { status = "disabled"; };
+&nub_spmi_a0 { status = "disabled"; };
+&nub_spmi1 { status = "disabled"; };
+&nub_spmi2 { status = "disabled"; };
+
+/* GPU / PMP / PMC / MCC: not before the m1n1 GPU fill and CJ-attended bring-up. */
+&gpu { status = "disabled"; };
+&agx_mbox { status = "disabled"; };
+&pmp { status = "disabled"; };
+&pmp_mbox { status = "disabled"; };
+&pmp_dart { status = "disabled"; };
+&pmp_report { status = "disabled"; };
+&pmc { status = "disabled"; };
+&mcc { status = "disabled"; };
+
+/* AOP and audio: Linux would start the AOP firmware. */
+&aop { status = "disabled"; };
+&aop_mbox { status = "disabled"; };
+&aop_dart { status = "disabled"; };
+&admac0 { status = "disabled"; };
+&admac1 { status = "disabled"; };
+&i2c1 { status = "disabled"; };
+&i2c2 { status = "disabled"; };
+&i2c3 { status = "disabled"; };
+&sound_jack { status = "disabled"; };
+
+/* SEP (its sensor shim writes an SMC key), boot NOR (nvram), Touch ID. */
+&sep_mbox { status = "disabled"; };
+&qspi { status = "disabled"; };
+&spi2 { status = "disabled"; };
+&mesa { status = "disabled"; };
+
+/* No driver behind these in our profile. */
+&i2c6 { status = "disabled"; };
+&pinctrl_nub { status = "disabled"; };
+
+/* Media blocks. */
+&isp { status = "disabled"; };
+&ave { status = "disabled"; };
+&ane { status = "disabled"; };
+/* ...and their DARTs, which Aurora leaves enabled with no enabled consumer (wallace-buildhost orphan audit, 2010). */
+&ave0_dart0 { status = "disabled"; };
+&ave0_dart1 { status = "disabled"; };
+&ane0_dart0 { status = "disabled"; };
+&ane0_dart1 { status = "disabled"; };
+&ane0_dart2 { status = "disabled"; };
+/* JPEG codecs (Aurora ce759008 enables them on J614s): no driver in our profiles, and their DARTs would probe. */
+&jpeg0 { status = "disabled"; };
+&jpeg0_dart { status = "disabled"; };
+&jpeg1 { status = "disabled"; };
+&jpeg1_dart { status = "disabled"; };
+&ps_jpg { status = "disabled"; };
+/* CPU PMU (new in ce759008): off until a separate perf test, to keep the daily equal to the proven p3 set. */
+&cpu_pmu { status = "disabled"; };
+
+/* USB3 PHY coprocessors and the dwc3 controllers: their own bring-up ticket (023). */
+&atcphy0 { status = "disabled"; };
+&atcphy1 { status = "disabled"; };
+&atcphy2 { status = "disabled"; };
+&dwc3_0 { status = "disabled"; };
+&dwc3_1 { status = "disabled"; };
+&dwc3_2 { status = "disabled"; };
+/* Their mailboxes and DARTs too: enabled in Aurora's DT, they would probe and touch those blocks. */
+&atcphy0_mbox { status = "disabled"; };
+&atcphy1_mbox { status = "disabled"; };
+&atcphy2_mbox { status = "disabled"; };
+&dwc3_0_dart_0 { status = "disabled"; };
+&dwc3_0_dart_1 { status = "disabled"; };
+&dwc3_1_dart_0 { status = "disabled"; };
+&dwc3_1_dart_1 { status = "disabled"; };
+&dwc3_2_dart_0 { status = "disabled"; };
+&dwc3_2_dart_1 { status = "disabled"; };
+
+/* First boot runs idle=nop; Aurora's cpuidle is enabled as a separate step. */
+&cpuidle { status = "disabled"; };

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace GPU test, stage A (PMP only) on the Aurora 7.3 base: profile 1 plus the PMP, its mailbox,
+ * DART and report region. PMC/CLPC and the GPU stay disabled, so report@d (pmp-gfx) is unclaimed
+ * (Aurora #402: claiming it while the GPU is unpowered SErrors the PMP firmware). The PMP driver
+ * writes the boot arguments into PMP memory: an attended rig step (scope evidence
+ * 2026-11-02-t6040-gpu-aurora-adoption-scope.md, hazard 2). m1n1 dt_set_pmp sets pmp okay itself.
+ * Build: t6040-kbuild-aurora.sh AURORA_PROFILE=gpu.
+ */
+
+#include "t6040-j614s-wallace.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace GPU test A: PMP only]";
+};
+
+/* The base profile drops the pmp alias (m1n1 forces pmp okay through it); the GPU profiles want PMP, so restore it. */
+/ {
+	aliases {
+		pmp = &pmp;
+	};
+};
+
+&pmp { status = "okay"; };
+&pmp_mbox { status = "okay"; };
+&pmp_dart { status = "okay"; };
+&pmp_report { status = "okay"; };

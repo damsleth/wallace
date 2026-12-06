@@ -1,0 +1,141 @@
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -32,6 +32,7 @@
+ #include <linux/reset.h>
+ #include <linux/time64.h>
+ 
++#include <linux/suspend.h>
+ #include "nvme.h"
+ 
+ #define APPLE_ANS_BOOT_TIMEOUT	  USEC_PER_SEC
+@@ -217,10 +218,22 @@
+ 	unsigned long flush_interval;
+ 	unsigned long last_flush;
+ 	struct delayed_work flush_dwork;
++
++	bool s2idle_kept; /* T6040 5045: suspend kept ANS on; resume only unfreezes */
+ };
+ 
+ unsigned int flush_interval = 1000;
+ module_param(flush_interval, uint, 0644);
++
++/*
++ * T6040 5045: in s2idle keep ANS and the NVMe controller running (freeze the
++ * block queues, wait for in-flight I/O) instead of the stock RTKit SLEEP +
++ * CPU stop + full reset, which risks losing the NVMe root if ANS does not
++ * come back on T6040. Not used for hibernation or a platform suspend.
++ */
++static bool s2idle_keep_ans = true;
++module_param(s2idle_keep_ans, bool, 0644);
++MODULE_PARM_DESC(s2idle_keep_ans, "T6040: keep ANS on across s2idle (freeze queues only); 0 = stock shutdown + reset");
+ MODULE_PARM_DESC(flush_interval, "Grace period in msecs between flushes");
+ 
+ static_assert(sizeof(struct nvme_command) == 64);
+@@ -1795,10 +1808,70 @@
+ 	}
+ }
+ 
++/*
++ * T6040 5045: before freezing, run a Flush that flush_interval deferred (as
++ * apple_nvme_shutdown does) and, if the controller has a volatile write cache,
++ * send one synchronous Flush per namespace, so nothing the kernel reported
++ * durable sits only in the ANS cache for the whole s2idle.
++ */
++static int apple_nvme_s2idle_flush(struct apple_nvme *anv)
++{
++	struct nvme_ns *ns;
++	int srcu_idx, ret = 0;
++
++	flush_delayed_work(&anv->flush_dwork);
++
++	if (!(anv->ctrl.vwc & NVME_CTRL_VWC_PRESENT))
++		return 0;
++
++	srcu_idx = srcu_read_lock(&anv->ctrl.srcu);
++	list_for_each_entry_srcu(ns, &anv->ctrl.namespaces, list,
++				 srcu_read_lock_held(&anv->ctrl.srcu)) {
++		struct nvme_command c = { };
++
++		c.common.opcode = nvme_cmd_flush;
++		c.common.nsid = cpu_to_le32(ns->head->ns_id);
++		ret = nvme_submit_sync_cmd(ns->queue, &c, NULL, 0);
++		if (ret)
++			break;
++	}
++	srcu_read_unlock(&anv->ctrl.srcu, srcu_idx);
++
++	return ret > 0 ? -EIO : ret;
++}
++
+ static int apple_nvme_resume(struct device *dev)
+ {
+ 	struct apple_nvme *anv = dev_get_drvdata(dev);
+ 
++	if (anv->s2idle_kept) {
++		u32 csts = readl(anv->mmio_nvme + NVME_REG_CSTS);
++
++		anv->s2idle_kept = false;
++		if (apple_rtkit_is_crashed(anv->rtk) ||
++		    !apple_rtkit_is_running(anv->rtk) ||
++		    !(csts & NVME_CSTS_RDY) || (csts & NVME_CSTS_CFS)) {
++			/*
++			 * No nvme_reset_ctrl() here: its PMGR reset assert SErrors on
++			 * post-M4 ANS (Aurora apple.c), and a post-M4 ANS cannot be
++			 * restarted once RUN clears. Mark the controller dead so I/O
++			 * fails fast (the timeout handler only cancels while not LIVE),
++			 * and leave recovery to a reboot.
++			 */
++			dev_emerg(dev, "s2idle resume: ANS not healthy (CSTS %#x, RTKit %s); NVMe marked dead, REBOOT required\n",
++				  csts, apple_rtkit_is_crashed(anv->rtk) ? "crashed" :
++				  apple_rtkit_is_running(anv->rtk) ? "running" : "stopped");
++			nvme_change_ctrl_state(&anv->ctrl, NVME_CTRL_DELETING);
++			apple_nvme_disable(anv, false);
++			nvme_mark_namespaces_dead(&anv->ctrl);
++			nvme_unfreeze(&anv->ctrl);
++			return 0;
++		}
++		nvme_unfreeze(&anv->ctrl);
++		dev_info(dev, "s2idle resume: ANS kept on, queues unfrozen\n");
++		return 0;
++	}
++
+ 	return nvme_reset_ctrl(&anv->ctrl);
+ }
+ 
+@@ -1807,6 +1880,36 @@
+ 	struct apple_nvme *anv = dev_get_drvdata(dev);
+ 	int ret = 0;
+ 
++	if (s2idle_keep_ans && pm_suspend_target_state == PM_SUSPEND_TO_IDLE &&
++	    nvme_ctrl_state(&anv->ctrl) == NVME_CTRL_LIVE) {
++		ret = apple_nvme_s2idle_flush(anv);
++		if (ret) {
++			dev_err(dev, "s2idle suspend: Flush failed (%d), aborting suspend\n", ret);
++			return ret;
++		}
++		nvme_start_freeze(&anv->ctrl);
++		if (nvme_wait_freeze_timeout(&anv->ctrl, NVME_IO_TIMEOUT) <= 0) {
++			nvme_unfreeze(&anv->ctrl);
++			dev_err(dev, "s2idle suspend: I/O did not drain, aborting suspend\n");
++			return -EBUSY;
++		}
++		nvme_sync_queues(&anv->ctrl);
++		/*
++		 * Keep the ANS/APCIE power domains on: genpd would otherwise power
++		 * them off at noirq under a running ANS (CC.EN = 1), and a post-M4
++		 * ANS cannot start again once its domain drops (Aurora 9b4b48e71b).
++		 * The Apple PMGR domains are ACTIVE_WAKEUP, so an awake path holds
++		 * them; the 2g DT also marks them apple,always-on.
++		 */
++		device_set_awake_path(dev);
++		for (int i = 0; i < anv->pd_count; i++)
++			if (!IS_ERR_OR_NULL(anv->pd_dev[i]))
++				device_set_awake_path(anv->pd_dev[i]);
++		anv->s2idle_kept = true;
++		dev_info(dev, "s2idle suspend: ANS kept on, queues frozen\n");
++		return 0;
++	}
++
+ 	apple_nvme_disable(anv, true);
+ 
+ 	if (apple_rtkit_is_running(anv->rtk)) {

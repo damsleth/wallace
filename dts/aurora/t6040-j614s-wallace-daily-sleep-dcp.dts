@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 7.3.0-w3 (ticket 5052): w2's daily-sleep DT plus the internal display handed over from iBoot, as in
+ * the 6007 display test (t6040-j614s-wallace-dcp.dts, which passed at 3024x1964@120). Restores the dcp, disp0 and
+ * disp0-piodma aliases that t6040-j614s-wallace.dts deletes: m1n1 takes
+ * Aurora's fail-soft T6041 handoff only when the dcp alias names apple,t6041-dcp, and accepts the 26.5.2 OS
+ * firmware on a J614s. The display nodes stay disabled here; the kernel's display gate enables them only if m1n1
+ * published apple,t6041-handoff (kernel wallace/aurora-7.3-w3). Any failed check keeps the boot framebuffer.
+ * The external display processors stay off. &cpuidle stays disabled (CJ: cpuidle is separate from w3, 2023).
+ * A w3 freeze waits for 5052 item 3.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily + pmp-gfx sleep claim + internal DCP 26.5.2]";
+
+	aliases {
+		dcp = &dcp;
+		disp0 = &display;
+		disp0-piodma = &disp0_piodma;
+	};
+};

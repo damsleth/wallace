@@ -1,0 +1,50 @@
+From 27970b1456b8b3f8c9101c5c28d3e5c07bf6effc Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 2 Nov 2026 22:16:32 +0000
+Subject: [PATCH 03/11] spmi: apple: WAKEUP is the only bare command (Wallace
+ SPMI safety envelope)
+
+Aurora's controller sends RESET, SLEEP and SHUTDOWN to any SID. The same
+controller serves the system-PMU bus, and Wallace's docs/SPMI_SAFETY.md
+permits WAKEUP only (the 7.1 transport had a WAKEUP-only .cmd). Refuse the
+other three with -EOPNOTSUPP and a rate-limited warning, so a driver path
+that tries them (e.g. tipd SLEEP on probe failure or suspend) is visible
+and harmless.
+
+Wallace carry 3 of the Aurora 7.3 rebase.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 28e1de3fcfadbd52884078c763fb0b4fa3bfb285)
+---
+ drivers/spmi/spmi-apple-controller.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/spmi/spmi-apple-controller.c b/drivers/spmi/spmi-apple-controller.c
+index fbdb9ba0e7f2a..aaf73344f78c3 100644
+--- a/drivers/spmi/spmi-apple-controller.c
++++ b/drivers/spmi/spmi-apple-controller.c
+@@ -292,12 +292,21 @@ static int spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
+ 
+ static int spmi_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid)
+ {
++	/*
++	 * Wallace SPMI_SAFETY.md: WAKEUP is the only bare command permitted. This
++	 * controller also serves the system-PMU bus, where RESET, SLEEP or
++	 * SHUTDOWN to any SID could switch rails off; refuse them.
++	 */
+ 	switch (opc) {
++	case SPMI_CMD_WAKEUP:
++		return spmi_raw_cmd_ack(ctrl, opc, sid, 0, NULL, 0);
+ 	case SPMI_CMD_RESET:
+ 	case SPMI_CMD_SLEEP:
+ 	case SPMI_CMD_SHUTDOWN:
+-	case SPMI_CMD_WAKEUP:
+-		return spmi_raw_cmd_ack(ctrl, opc, sid, 0, NULL, 0);
++		dev_warn_ratelimited(&ctrl->dev,
++				     "refusing SPMI command 0x%02x to SID %u (WAKEUP only)\n",
++				     opc, sid);
++		return -EOPNOTSUPP;
+ 	}
+ 	return -EINVAL;
+ }
+

@@ -1,0 +1,81 @@
+From 21d8078169f16972f1cd326095f9743143c17d8e Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 2 Nov 2026 22:14:50 +0000
+Subject: [PATCH 01/11] irqchip/apple-aic: T6041/T6040: skip the locked EL2
+ guest-timer and vGIC writes
+
+Under Wallace's m1n1 raw boot on the J614s (T6040), writes to
+VM_TMR_FIQ_ENA_EL2 and ICH_HCR_EL2 trap. The 7.1 bring-up skipped both
+(t6040-aic-hcr-debug). Match apple,t6041-aic3 to a
+T6041 info that sets vm_timer_fiq_readonly and a new el2_vm_regs_locked,
+which skips the guest-timer mask and the vGIC maintenance disable. Reads are
+unchanged (they worked on 7.1). Nothing needs these without KVM.
+
+Wallace carry 1 of the Aurora 7.3 rebase.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 9b95a5c4c2874f7a933062e56e2ef6b038b4a539)
+---
+ drivers/irqchip/irq-apple-aic.c | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/irqchip/irq-apple-aic.c b/drivers/irqchip/irq-apple-aic.c
+index 1125008130ef4..39f7f8bb37e36 100644
+--- a/drivers/irqchip/irq-apple-aic.c
++++ b/drivers/irqchip/irq-apple-aic.c
+@@ -272,6 +272,8 @@ struct aic_info {
+ 	bool fast_ipi;
+ 	bool local_fast_ipi;
+ 	bool vm_timer_fiq_readonly;
++	/* M4 Pro (T6040) raw boot: VM_TMR_FIQ_ENA_EL2 and ICH_HCR_EL2 writes trap; skip them. */
++	bool el2_vm_regs_locked;
+ 	/*
+ 	 * SIQ_CFG routing verified on hardware: at EL2, AICv2+ IRQs report the
+ 	 * CPUs that accept them as their effective affinity. The set grows as
+@@ -343,7 +345,25 @@ static const struct aic_info aic3_t8142_info __initconst = {
+ 	.vm_timer_fiq_readonly = true,
+ };
+ 
++/*
++ * Wallace (T6040 J614s): under our m1n1 the EL2 guest-timer FIQ enable and the vGIC
++ * maintenance enable are locked and trap on write (7.1 bring-up: AIC skip +
++ * t6040-aic-hcr-debug). Without KVM nothing needs them, so leave both registers alone.
++ */
++static const struct aic_info aic3_t6041_info __initconst = {
++	.version = 3,
++	.irq_cfg = AIC3_IRQ_CFG,
++	.fast_ipi = true,
++	.local_fast_ipi = true,
++	.vm_timer_fiq_readonly = true,
++	.el2_vm_regs_locked = true,
++};
++
+ static const struct of_device_id aic_info_match[] = {
++	{
++		.compatible = "apple,t6041-aic3",
++		.data = &aic3_t6041_info,
++	},
+ 	{
+ 		.compatible = "apple,t8140-aic3",
+ 		.data = &aic3_t8140_info,
+@@ -586,6 +606,9 @@ static unsigned long aic_fiq_get_idx(struct irq_data *d)
+  */
+ static void aic_vm_timer_mask(u64 timers, bool mask)
+ {
++	if (aic_irqc->info.el2_vm_regs_locked)
++		return;
++
+ 	if (!aic_irqc->info.vm_timer_fiq_readonly) {
+ 		sysreg_clear_set_s(SYS_IMP_APL_VM_TMR_FIQ_ENA_EL2,
+ 				   mask ? timers : 0, mask ? 0 : timers);
+@@ -982,7 +1005,8 @@ static int aic_init_cpu(unsigned int cpu)
+ 		aic_vm_timer_mask(VM_TMR_FIQ_ENABLE_V | VM_TMR_FIQ_ENABLE_P, true);
+ 
+ 		/* vGIC maintenance IRQ */
+-		sysreg_clear_set_s(SYS_ICH_HCR_EL2, ICH_HCR_EL2_En, 0);
++		if (!aic_irqc->info.el2_vm_regs_locked)
++			sysreg_clear_set_s(SYS_ICH_HCR_EL2, ICH_HCR_EL2_En, 0);
+ 	}
+ 
+ 	/* PMC FIQ */
+

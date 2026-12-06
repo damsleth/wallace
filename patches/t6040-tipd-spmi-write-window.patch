@@ -1,0 +1,82 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] usb: typec: tipd: spmi: run-time write window, wake settle and bind gate (T6040 305/5047)
+
+Aurora's working J616s driver uses separate windows: logical register
+WRITES go through SPMI window 0xa0 (reads through 0x20), as macOS does; this
+transport wrote through 0x20, so SSPS, INT_MASK1 and INT_CLEAR1 probably never
+landed. Make the window (0x20 default, 0xa0), the post-WAKEUP settle (10 ms
+default, 10..200) and probing itself (off by default) module parameters, so the
+daily NVMe-root bundle does no PD traffic at boot and the experiment is bound
+by hand after review. No new SPMI transaction types (SPMI_SAFETY.md Entry 1);
+with write_window=0xa0 the existing writes reach the chip for the first time.
+Applies after the T6040_TYPEC_PD, _WAKEUP and _DIAG patches; kbuild
+T6040_TYPEC_PD_WINDOW=1.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -46,6 +46,28 @@
+ /* Max payload per SPMI Extended Register Read/Write command. */
+ #define TPS_SPMI_CHUNK		16
+ 
++/*
++ * T6040 ticket 305/5047: Aurora's working J616s
++ * transport and macOS WRITE logical registers through window 0xa0 and read through
++ * 0x20; this driver used 0x20 for both, so its writes probably never landed. The
++ * experiment is opt-in at run time on the daily root: nothing binds at boot unless
++ * tps6598x.bind=1, and write_window/wake_ms pick the transport, e.g.
++ *   echo 0xa0 > /sys/module/tps6598x/parameters/write_window
++ *   echo 100  > /sys/module/tps6598x/parameters/wake_ms
++ *   echo 1    > /sys/module/tps6598x/parameters/bind
++ *   echo 1-0c > /sys/bus/spmi/drivers/tps6598x-spmi/bind  (hpm2, as in 305 run 6)
++ * The set of transactions is unchanged (SPMI_SAFETY.md Entry 1).
++ */
++static bool bind;
++module_param(bind, bool, 0644);
++MODULE_PARM_DESC(bind, "T6040: allow probing (default off: no PD traffic at boot)");
++static ushort write_window = 0x20;
++module_param(write_window, ushort, 0644);
++MODULE_PARM_DESC(write_window, "T6040: SPMI window for logical register writes (0x20 or 0xa0)");
++static uint wake_ms = 10;
++module_param(wake_ms, uint, 0644);
++MODULE_PARM_DESC(wake_ms, "T6040: settle after SPMI WAKEUP, ms (10..200)");
++
+ /* Selection settle: matches the 100 x 1ms budget proven in m1n1. */
+ #define TPS_SPMI_SELECT_TRIES	100
+ 
+@@ -96,7 +118,7 @@ static int tps6598x_spmi_window_read(struct spmi_device *sdev, u8 *val,
+ static int tps6598x_spmi_window_write(struct spmi_device *sdev, const u8 *val,
+ 				      size_t len)
+ {
+-	u8 addr = TPS_SPMI_REG_WINDOW;
++	u8 addr = write_window;
+ 	int ret;
+ 
+ 	while (len) {
+@@ -181,6 +203,16 @@ static int tps6598x_spmi_probe(struct spmi_device *sdev)
+ 	if (!data)
+ 		return -EINVAL;
+ 
++	if (!bind)
++		return dev_err_probe(&sdev->dev, -ENODEV,
++				     "not binding: tps6598x.bind=0 (ticket 5047)\n");
++	if (write_window != 0x20 && write_window != 0xa0)
++		return dev_err_probe(&sdev->dev, -EINVAL,
++				     "write_window %#x is neither 0x20 nor 0xa0\n", write_window);
++	if (wake_ms < 10 || wake_ms > 200)
++		return dev_err_probe(&sdev->dev, -EINVAL, "wake_ms %u out of 10..200\n", wake_ms);
++	dev_info(&sdev->dev, "write window %#x, wake settle %u ms\n", write_window, wake_ms);
++
+ 	/*
+ 	 * The controller may be in an SPMI low-power state after a warm boot.
+ 	 * WAKEUP before the first register access mirrors the proven m1n1
+@@ -195,7 +227,7 @@ static int tps6598x_spmi_probe(struct spmi_device *sdev)
+ 	 * Proven on J614s hpm2 (tickets 093/094): the select/data window reads
+ 	 * back zero until about 10 ms after WAKEUP.
+ 	 */
+-	usleep_range(10000, 11000);
++	usleep_range(wake_ms * 1000, wake_ms * 1000 + 1000);
+ 
+ 	regmap = devm_regmap_init(&sdev->dev, &tps6598x_spmi_regmap_bus, sdev,
+ 				  &tps6598x_regmap_config);

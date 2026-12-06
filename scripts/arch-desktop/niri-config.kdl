@@ -1,0 +1,163 @@
+// Wallace niri session (ticket 5051), installed as /etc/niri/config.kdl on the Arch root by
+// scripts/t6040-build-root.arch.guest.sh. niri reads ~/.config/niri/config.kdl first, so a
+// file there (the home image is shared) overrides this one, keymap included.
+// Validated with `niri validate` (niri 26.04, ALARM) before shipping.
+
+input {
+    // Norwegian Macintosh, the same spec as Xorg's 00-keyboard.conf and the console
+    // no-mac map (docs/BUILD_RECIPE.md §1). lv3:alt_switch makes both Option keys AltGr,
+    // so there is no Alt modifier in this session: binds use Super (Cmd), Ctrl and Shift.
+    keyboard {
+        xkb {
+            layout "no"
+            variant "mac"
+            options "lv3:alt_switch"
+        }
+    }
+    touchpad {
+        tap
+        natural-scroll
+        dwt
+    }
+}
+
+// The internal panel under DCP (6007). On simpledrm or in QEMU the output has another
+// name and niri uses its preferred mode; a mode that does not match exactly falls back to it.
+output "eDP-1" {
+    mode "3024x1964@120.000"
+    scale 2
+}
+
+prefer-no-csd
+
+layout {
+    gaps 12
+    center-focused-column "never"
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+    default-column-width { proportion 0.5; }
+    focus-ring {
+        width 3
+        active-color "#7fc8ff"
+        inactive-color "#505050"
+    }
+    border {
+        off
+    }
+}
+
+environment {
+    ELECTRON_OZONE_PLATFORM_HINT "auto"
+    QT_QPA_PLATFORM "wayland;xcb"
+    XCURSOR_THEME "Adwaita"
+    XCURSOR_SIZE "24"
+}
+
+cursor {
+    xcursor-theme "Adwaita"
+    xcursor-size 24
+}
+
+// xwayland-satellite is started by niri on demand (it is on PATH).
+spawn-at-startup "waybar"
+spawn-at-startup "mako"
+// Lock after 5 min idle (only if the user has a password: see wallace-lock), panel off
+// after 10 min. No suspend anywhere: the sleep targets are masked until ticket 5060.
+spawn-at-startup "swayidle" "-w" "timeout" "300" "wallace-lock" "timeout" "600" "niri msg action power-off-monitors" "before-sleep" "wallace-lock"
+
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    open-floating true
+}
+
+binds {
+    // i3 parity (the daily's i3 config): Mod is Super/Cmd.
+    Mod+Return hotkey-overlay-title="Terminal: foot" { spawn "foot"; }
+    Mod+D hotkey-overlay-title="Launcher: fuzzel" { spawn "fuzzel"; }
+    Mod+Shift+Q repeat=false { close-window; }
+    Mod+H { focus-column-left; }
+    Mod+J { focus-window-down; }
+    Mod+K { focus-window-up; }
+    Mod+L { focus-column-right; }
+    Mod+Left  { focus-column-left; }
+    Mod+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
+    Mod+Right { focus-column-right; }
+    Mod+Ctrl+H { move-column-left; }
+    Mod+Ctrl+J { move-window-down; }
+    Mod+Ctrl+K { move-window-up; }
+    Mod+Ctrl+L { move-column-right; }
+    Mod+F { fullscreen-window; }
+    Mod+Shift+F { maximize-column; }
+    Mod+Shift+Space { toggle-window-floating; }
+    Mod+Shift+E { quit; }
+
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+
+    // niri extras.
+    Mod+O repeat=false { toggle-overview; }
+    Mod+R { switch-preset-column-width; }
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Plus { set-column-width "+10%"; }
+    Mod+Comma { consume-window-into-column; }
+    Mod+Period { expel-window-from-column; }
+    Mod+W { toggle-column-tabbed-display; }
+    Mod+Shift+P { power-off-monitors; }
+    Mod+Shift+O { show-hotkey-overlay; }
+    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+
+    // macOS-style: Ctrl+Cmd+Q locks, Ctrl+Shift+Cmd+3/4/5 take screenshots (there is no Print key).
+    Mod+Ctrl+Q hotkey-overlay-title="Lock: swaylock" { spawn "wallace-lock"; }
+    Mod+Ctrl+Shift+3 { screenshot-screen; }
+    Mod+Ctrl+Shift+4 { screenshot; }
+    Mod+Ctrl+Shift+5 { screenshot-window; }
+
+    // Laptop keys (ticket 5062) through wallace-keys, which reports a missing device instead
+    // of failing silently. F-row in hid-apple's default media mode: F1/F2 brightness,
+    // F3 Mission Control, F4 Spotlight, F7-F9 media, F10-F12 volume. On the 7.1 kernels F5
+    // sends KEY_MICMUTE and F6 KEY_SLEEP (2026-11-01); the daily used them for the keyboard
+    // backlight (t6040-kbd-backlight-keys), so they keep that job here, and mic mute is Mod+F5.
+    // logind ignores KEY_SLEEP on this root (no suspend until 5060).
+    XF86MonBrightnessUp allow-when-locked=true { spawn "wallace-keys" "bright" "up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "wallace-keys" "bright" "down"; }
+    XF86KbdBrightnessUp allow-when-locked=true { spawn "wallace-keys" "kbd" "up"; }
+    XF86KbdBrightnessDown allow-when-locked=true { spawn "wallace-keys" "kbd" "down"; }
+    XF86Sleep allow-when-locked=true { spawn "wallace-keys" "kbd" "up"; }
+    XF86AudioMicMute allow-when-locked=true { spawn "wallace-keys" "kbd" "down"; }
+    Mod+XF86AudioMicMute allow-when-locked=true { spawn "wallace-keys" "mic" "toggle"; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "wallace-keys" "vol" "up"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "wallace-keys" "vol" "down"; }
+    XF86AudioMute allow-when-locked=true { spawn "wallace-keys" "vol" "mute"; }
+    XF86AudioPlay allow-when-locked=true { spawn "playerctl" "play-pause"; }
+    XF86AudioPrev allow-when-locked=true { spawn "playerctl" "previous"; }
+    XF86AudioNext allow-when-locked=true { spawn "playerctl" "next"; }
+    XF86LaunchA repeat=false { toggle-overview; }
+    XF86Search { spawn "fuzzel"; }
+    XF86LaunchB { spawn "fuzzel"; }
+}

@@ -1,0 +1,71 @@
+#!/bin/busybox sh
+# Storage-free fault-205 characterisation init (ticket 217, consumed by 209).
+# Records the logical-CPU -> MIDR/cluster/core map, then runs the unmodified
+# t6040-cow-repro.sh four times in this one boot. Every line goes to /dev/kmsg
+# so it reaches the serial console next to the kernel's own oops output, which
+# already names the faulting logical CPU ("CPU: N UID: ..."). Mounts nothing
+# but proc, sysfs and devtmpfs; touches no block device.
+BB=/bin/busybox
+$BB mount -t proc none /proc
+$BB mount -t sysfs none /sys
+$BB mount -t devtmpfs none /dev 2>/dev/null
+
+# Norwegian console keymap before any shell (AGENTS.md: no exceptions).
+$BB loadkmap </etc/wallace-no.bmap 2>/dev/null || echo "cow-report: WARNING loadkmap failed" >/dev/kmsg
+
+say() { echo "cow-report: $*" >/dev/kmsg; }
+
+say "T6040_COW_REPORT_BEGIN"
+say "cmdline: $($BB cat /proc/cmdline)"
+for f in possible present online; do
+    say "cpu_$f: $($BB cat /sys/devices/system/cpu/$f 2>/dev/null)"
+done
+for c in /sys/devices/system/cpu/cpu[0-9]*; do
+    [ -r "$c/online" ] && [ "$($BB cat "$c/online")" = 0 ] && continue
+    n=${c##*cpu}
+    say "cpu$n midr=$($BB cat "$c/regs/identification/midr_el1" 2>/dev/null) cluster=$($BB cat "$c/topology/cluster_id" 2>/dev/null) core=$($BB cat "$c/topology/core_id" 2>/dev/null) package=$($BB cat "$c/topology/physical_package_id" 2>/dev/null)"
+done
+# The kernel's own logical-CPU -> MPIDR/MIDR lines from SMP bring-up.
+$BB dmesg | $BB grep -E 'Booted secondary processor|Booting Linux on physical CPU' |
+    while read -r l; do say "boot: $l"; done
+
+for run in 1 2 3 4; do
+    say "T6040_COW_RUN_BEGIN run=$run"
+    $BB sh /usr/local/bin/t6040-cow-repro.sh 2>&1 | while read -r l; do say "run=$run $l"; done
+    say "T6040_COW_RUN_END run=$run"
+done
+# --- 5015 idle hotplug probe --------------------------------------------------
+# Boot at maxcpus=1 with default idle, then online ONE chosen CPU (wallace.online=N) and watch it
+# from cpu0 while the console is alive. Reads only (devmem) besides the hotplug sysfs write.
+ON=$($BB sed -n 's/.*wallace\.online=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
+if [ -n "$ON" ]; then
+    C=/sys/devices/system/cpu/cpu$ON
+    REG=$($BB hexdump -ve '1/1 "%02x"' "$C/of_node/reg" 2>/dev/null)
+    AFF1=$((0x$(echo "$REG" | $BB cut -c13-14))); AFF0=$((0x$(echo "$REG" | $BB cut -c15-16)))
+    # ADT layout (live ADT 2026-11-02): cpu-impl-reg = 0x210050000 + aff1*0x1000000 + aff0*0x100000;
+    # PMGR PS = 0x502800000 + {0x0,0x20,0x50}[aff1] + aff0*8. Boot core is P0c0 (aff 1/0).
+    case $AFF1 in 0) PSB=0;; 1) PSB=32;; 2) PSB=80;; *) PSB=;; esac
+    if [ -z "$PSB" ] || [ "$AFF0" -gt 4 ] || [ "${#REG}" -ne 16 ]; then
+        say "T6040_HOTPLUG_ABORT cpu$ON reg='$REG' (unexpected MPIDR)"
+    else
+        STS=$(printf '0x%x' $((0x210050100 + AFF1 * 0x1000000 + AFF0 * 0x100000)))
+        PS=$(printf '0x%x' $((0x502800000 + PSB + AFF0 * 8)))
+        BSTS=0x211050100; BPS=0x502800020
+        say "T6040_HOTPLUG_BEGIN cpu$ON mpidr_reg=$REG aff1=$AFF1 aff0=$AFF0 sts=$STS ps=$PS online=$($BB cat $C/online)"
+        say "pre: sts=$($BB devmem $STS 64) ps=$($BB devmem $PS 32) boot_sts=$($BB devmem $BSTS 64) boot_ps=$($BB devmem $BPS 32)"
+        ( $BB sh -c "echo 1 > $C/online"; say "T6040_HOTPLUG_ONLINE_RETURNED rc=$?" ) &
+        i=0
+        while [ $i -lt 30 ]; do
+            $BB sleep 1; i=$((i + 1))
+            say "t=$i online=$($BB cat $C/online) sts=$($BB devmem $STS 64) ps=$($BB devmem $PS 32) $($BB grep -E '^ *IPI[015]:' /proc/interrupts | $BB tr -s ' ' | $BB cut -c1-60 | $BB tr '\n' '|')"
+        done
+        say "pinned: $($BB timeout 10 $BB taskset -c $ON $BB sh -c "echo ran-on-cpu$ON" 2>&1 || echo TIMEOUT-or-fail)"
+        $BB dmesg | $BB grep -iE "cpu$ON|stall|IPI|timeout|Booted secondary" | $BB tail -20 |
+            while read -r l; do say "dmesg: $l"; done
+        say "post: sts=$($BB devmem $STS 64) ps=$($BB devmem $PS 32)"
+        say "T6040_HOTPLUG_END"
+    fi
+fi
+say "T6040_COW_REPORT_END"
+
+while :; do $BB sleep 3600; done

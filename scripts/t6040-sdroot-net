@@ -1,0 +1,104 @@
+#!/bin/sh
+# Bring up WiFi on the SD root. Installed to /usr/local/sbin/t6040-sdroot-net
+# and run from inittab as a ::once: entry.
+set -u
+LOG=/var/log/wallace-net.log
+CONF=/etc/wpa_supplicant/wpa_supplicant.conf
+
+echo "--- net start" >>"$LOG"
+[ -f "$CONF" ] || { echo "no $CONF" >>"$LOG"; exit 0; }
+
+n=0
+while [ ! -d /sys/class/net/wlan0 ] && [ "$n" -lt 30 ]; do sleep 1; n=$((n + 1)); done
+[ -d /sys/class/net/wlan0 ] || { echo "wlan0 never appeared" >>"$LOG"; exit 0; }
+ip link set wlan0 up 2>>"$LOG"
+
+# Power save OFF, always (CJ, 2026-11-01). With brcmfmac power save on, the
+# BCM4388 dropped off the LAN on 2026-11-01, and the manual
+# `iw dev wlan0 set power_save off` never survived a reboot. Set it here and
+# again after association, in case the driver re-applies its default on connect.
+psoff() {
+    iw dev wlan0 set power_save off 2>>"$LOG"
+    echo "power_save ($1): $(iw dev wlan0 get power_save 2>&1)" >>"$LOG"
+}
+psoff "link up"
+
+# COOPERATE with an existing supplicant instead of restarting it. OpenRC's net
+# runlevel starts its own wpa_supplicant, and a second instance does not fail
+# loudly: it logs "nl80211: kernel reports: Match already configured" and starves
+# the radio, so scans return zero networks and it looks like broken WiFi. Killing
+# and restarting just races OpenRC's supervisor (both observed 2026-08-04).
+if [ "$(ps | grep -c '[w]pa_supplicant')" -gt 0 ]; then
+    echo "supplicant already running; not starting a second one" >>"$LOG"
+else
+    wpa_supplicant -B -i wlan0 -c "$CONF" -C /run/wpa_supplicant >>"$LOG" 2>&1
+    echo "started wpa_supplicant" >>"$LOG"
+fi
+
+# Keep the default route across link down/up (CJ, 2026-11-01). Taking wlan0
+# down deletes its routes but keeps the address, and the one-shot udhcpc above
+# never runs again, so after `ip link set wlan0 up` the LAN works but anything
+# off-subnet is "network unreachable". This background loop checks every 5 s:
+# associated with no IPv4 address -> run DHCP again; address but no default
+# route -> add it back via the last gateway seen (or DHCP if none is known).
+# Power save is re-applied on every link-up, since the driver may reset it.
+DHCP="udhcpc -i wlan0 -n -q -t 6 -s /usr/share/udhcpc/default.script"
+watch_net() {
+    gw="" was_up=0
+    while :; do
+        sleep 5
+        cur=$(ip -4 route show default dev wlan0 2>/dev/null | awk '/^default/ {print $3; exit}')
+        [ -n "$cur" ] && gw=$cur
+        # Something sets wlan0 admin-down now and then (cause unknown); log the
+        # state for diagnosis and bring it back up so the supplicant re-associates.
+        if ip link show wlan0 >/dev/null 2>&1 && ! ip -o link show wlan0 | grep -q "[<,]UP[,>]"; then
+            echo "watch: wlan0 admin-down at $(date): $(ip -o link show wlan0)" >>"$LOG"
+            dmesg 2>/dev/null | tail -5 >>"$LOG"
+            ip link set wlan0 up 2>>"$LOG" && echo "watch: wlan0 set up" >>"$LOG"
+            continue
+        fi
+        if iw dev wlan0 link 2>/dev/null | grep -q "Connected to"; then
+            [ "$was_up" = 1 ] || psoff "link-up (watch)"
+            was_up=1
+        else
+            was_up=0
+            continue
+        fi
+        [ -n "$cur" ] && continue
+        if ! ip -4 addr show wlan0 2>/dev/null | grep -q " inet "; then
+            echo "watch: associated but no IPv4 address; running DHCP" >>"$LOG"
+            $DHCP >>"$LOG" 2>&1
+        elif [ -n "$gw" ] && ip route add default via "$gw" dev wlan0 2>>"$LOG"; then
+            echo "watch: default route was missing; restored via $gw" >>"$LOG"
+        else
+            echo "watch: default route missing and no usable gateway; running DHCP" >>"$LOG"
+            $DHCP >>"$LOG" 2>&1
+        fi
+    done
+}
+start_watch() {
+    # A background subshell inherits the functions; init's ::once: entry does not
+    # reap it when this script exits.
+    (watch_net) </dev/null >/dev/null 2>&1 &
+    echo "watch: started (pid $!)" >>"$LOG"
+}
+
+n=0
+while [ "$n" -lt 45 ]; do
+    if iw dev wlan0 link 2>/dev/null | grep -q "Connected to"; then
+        echo "associated after ${n}s: $(iw dev wlan0 link 2>/dev/null | sed -n 2p)" >>"$LOG"
+        psoff "associated"
+        # -s is explicit on purpose: without the script udhcpc cannot apply a lease,
+        # and a bare invocation right after association also failed to see any
+        # DHCPOFFER at all. More retries cover the gap between "associated" and
+        # "AP will actually answer DHCP" (2026-08-04).
+        udhcpc -i wlan0 -n -q -t 12 -s /usr/share/udhcpc/default.script >>"$LOG" 2>&1
+        echo "address: $(ip -o -4 addr show wlan0 2>/dev/null)" >>"$LOG"
+        start_watch
+        exit 0
+    fi
+    n=$((n + 1))
+    sleep 1
+done
+echo "not associated after ${n}s; visible: $(iw dev wlan0 scan 2>/dev/null | grep -c SSID) networks" >>"$LOG"
+start_watch

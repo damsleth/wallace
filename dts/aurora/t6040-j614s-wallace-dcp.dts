@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace display test (5043) on the Aurora 7.3 base: GPU test C (PMP, PMC/CLPC, GPU) plus the
+ * internal display handed over from iBoot. Restores the dcp, disp0 and disp0-piodma aliases that
+ * t6040-j614s-wallace.dts deletes: m1n1 takes
+ * Aurora's fail-soft T6041 handoff only when the dcp alias names apple,t6041-dcp, and accepts the
+ * 26.5.2 OS firmware on a J614s. The display nodes stay disabled here; the kernel's display gate
+ * enables them only if m1n1 published apple,t6041-handoff.
+ * Any failed check keeps the boot framebuffer.
+ * The external display processors stay off: m1n1 does not fill their firmware memory on a J614s,
+ * so the gate's staged external power-up finds none and enables nothing.
+ * Attended rig step.
+ */
+
+#include "t6040-j614s-wallace-gpu.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace display test: internal DCP 26.5.2 + GPU test C]";
+
+	aliases {
+		dcp = &dcp;
+		disp0 = &display;
+		disp0-piodma = &disp0_piodma;
+	};
+};

@@ -1,0 +1,57 @@
+From 34a9119c29195d61cd417670b0f786775143499f Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 15:52:04 +0000
+Subject: [PATCH 06/11] usb: typec: tipd: sn201202x: bind only on request
+ (Wallace PD gate)
+
+Add sn201202x.bind (default 0): probe returns -ENODEV unless it is set,
+so a Wallace daily that builds this driver does no PD traffic at boot and
+the attended USB-C PD experiment binds it by hand. This is the Aurora
+counterpart of the Wallace 7.1 tps6598x.bind gate. The 7.1 write_window
+and wake_ms parameters are not needed: Aurora's transport already writes
+through window 0xa0 and polls for the controller after WAKEUP.
+
+Wallace tickets 305 and 2012.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/usb/typec/tipd/spmi.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index 32c3778871013..9cea41dba6fff 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -692,6 +692,20 @@ static bool sn201202x_sleep_event(struct tps6598x *tps)
+ 	return true;
+ }
+ 
++/*
++ * Wallace (T6040 J614s, tickets 305/2012): nothing binds at boot unless
++ * sn201202x.bind=1, so a daily kernel that carries this driver does no PD
++ * traffic until the attended experiment binds it by hand, e.g.
++ *   echo 1 > /sys/module/sn201202x/parameters/bind
++ *   echo <dev> > /sys/bus/spmi/drivers/sn201202x/bind
++ * Same gate as the Wallace 7.1 tps6598x.bind. The SPMI transactions stay
++ * inside SPMI_SAFETY.md: the controller refuses every bare command but
++ * WAKEUP, so this driver's SLEEP commands fail rather than reach the chip.
++ */
++static bool bind;
++module_param(bind, bool, 0644);
++MODULE_PARM_DESC(bind, "Wallace T6040: allow probing (default off: no PD traffic at boot)");
++
+ static int sn201202x_probe(struct spmi_device *device)
+ {
+ 	const struct of_device_id *match;
+@@ -703,6 +717,10 @@ static int sn201202x_probe(struct spmi_device *device)
+ 	int irq_select, irq_sleep, irq_wake;
+ 	int ret;
+ 
++	if (!bind)
++		return dev_err_probe(&device->dev, -ENODEV,
++				     "not binding: sn201202x.bind=0 (Wallace 305)\n");
++
+ 	match = of_match_device(sn201202x_of_match, &device->dev);
+ 	if (!match)
+ 		return -EINVAL;
+

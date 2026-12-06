@@ -1,0 +1,91 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH 1/2] usb: harden T6040 PD and PHY for the daily
+
+On T6040 keep SN201202x S0 and interrupt-mask setup at probe only,
+refuse data and power role swaps, and leave the controller awake in system
+sleep without sending SPMI SLEEP. Preserve all other CPU RUN register bits
+when stopping the ATC PHY coprocessor.
+
+This does not enable any port or change the SPMI controller. Apply against
+67a6fea74d63a978aafbe415fdb6fe79c15a2b90. A future hpm2 trial must keep
+a0 disabled and use J614s PHY trims.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/drivers/phy/apple/t6040-usb2.c b/drivers/phy/apple/t6040-usb2.c
+index 73b6876..4a479e1 100644
+--- a/drivers/phy/apple/t6040-usb2.c
++++ b/drivers/phy/apple/t6040-usb2.c
+@@ -160,7 +160,7 @@
+ 
+ /* MXWrap CPU control ("cpu"), atc-phy reg[38], of the PHY coprocessor */
+ #define T6040_CPU_RUN			0x28
+-#define T6040_CPU_RUN_START		0x10	/* AppleMxWrap::_runCPU; STOP stores ~0x10 */
++#define T6040_CPU_RUN_START		0x10	/* AppleMxWrap::_runCPU */
+ #define T6040_CPU_IDLE_CTRL		0x40	/* MXWRAP_BLK_IDLE_CTRL */
+ #define T6040_CPU_IDLE_CTRL_EN		BIT(0)
+ #define T6040_CPU_STATUS		0x44
+@@ -676,7 +676,7 @@ static void t6040_usb3_firmware_power_down(struct t6040_usb2_phy *tphy)
+ 			       1000, 10000))
+ 		dev_warn(tphy->dev, "USB3: the PHY coprocessor did not idle (status %#x)\n",
+ 			 status);
+-	writel(~T6040_CPU_RUN_START, cpu + T6040_CPU_RUN);
++	t6040_usb2_clear32(cpu + T6040_CPU_RUN, T6040_CPU_RUN_START);
+ 
+ 	ret = apple_rtkit_reinit(tphy->rtk);
+ 	if (ret)
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index 74c820d..26e7afe 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -429,11 +429,9 @@ static int tps6598x_dr_set(struct typec_port *port, enum typec_data_role role)
+ 	u32 status;
+ 	int ret;
+ 
+-	/*
+-	 * On the J613 SN201202x, SWDF/SWUF can stay busy forever. Keep the
+-	 * negotiated data role rather than wedge the command mailbox.
+-	 */
+-	if (of_machine_is_compatible("apple,j613") &&
++	/* Keep negotiated roles on J613 and on the untried T6040 HPM path. */
++	if ((of_machine_is_compatible("apple,j613") ||
++	     of_machine_is_compatible("apple,t6040")) &&
+ 	    device_is_compatible(tps->dev, "apple,sn201202x"))
+ 		return -EOPNOTSUPP;
+ 
+@@ -467,6 +465,10 @@ static int tps6598x_pr_set(struct typec_port *port, enum typec_role role)
+ 	u32 status;
+ 	int ret;
+ 
++	if (of_machine_is_compatible("apple,t6040") &&
++	    device_is_compatible(tps->dev, "apple,sn201202x"))
++		return -EOPNOTSUPP;
++
+ 	mutex_lock(&tps->lock);
+ 
+ 	ret = tps6598x_exec_cmd(tps, cmd, 0, NULL, 0, NULL);
+@@ -1631,6 +1633,10 @@ static int cd321x_check_setup(struct cd321x *cd321x, u64 event)
+ 	int ret;
+ 
+ 	lockdep_assert_held(&tps->lock);
++	/* T6040 permits S0 and the interrupt mask at probe only. */
++	if (of_machine_is_compatible("apple,t6040") &&
++	    device_is_compatible(tps->dev, "apple,sn201202x"))
++		return 0;
+ 	if (cd321x->pm.phase == CD321X_PM_REMOVED ||
+ 	    (!cd321x->pm.setup_pending && !(event & ~cd321x_irq_mask(tps))))
+ 		return 0;
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index 9cea41d..3fc9868 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -895,6 +895,9 @@ VISIBLE_IF_KUNIT int __maybe_unused sn201202x_suspend(struct device *dev)
+ 	err = tipd_suspend(tps);
+ 	if (err)
+ 		goto out_put;
++	/* SPMI SLEEP is refused on Wallace; leave IRQ disabled until resume. */
++	if (of_machine_is_compatible("apple,t6040"))
++		return 0;
+ 	watch = tps->sleep_event && device_may_wakeup(dev) &&
+ 		pm_suspend_target_state == PM_SUSPEND_TO_IDLE;
+ 	if (watch) {

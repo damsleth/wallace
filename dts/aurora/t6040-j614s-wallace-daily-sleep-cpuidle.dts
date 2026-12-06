@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace 7.3 daily-sleep (pmp-gfx sleep claim, 2019) + Aurora's cpuidle enabled (ticket 2022).
+ * Why: with &cpuidle disabled, cpuidle_not_available() sends s2idle to default_idle_call(), so tick_freeze(),
+ * sched_clock_suspend() and timekeeping_suspend() never run; MONOTONIC runs through the freeze and the CPUs keep
+ * taking ticks (5076: systemd-userdbd's 3 min watchdog tripped).
+ * On T6040 cpuidle-apple's probe replaces the CPU PD state with its WFI state (no CYC_OVRD write; CYC_OVRD is locked
+ * from M4 on), so both states are cpu_do_idle(), the same WFI the daily already idles in. Needs a kernel with
+ * CONFIG_ARM_APPLE_CPUIDLE=y (the daily config has it). No other node changes.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily + pmp-gfx sleep claim + cpuidle: s2idle tests]";
+};
+
+&cpuidle {
+	status = "okay";
+};

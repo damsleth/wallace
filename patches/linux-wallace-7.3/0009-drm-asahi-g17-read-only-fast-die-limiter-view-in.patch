@@ -1,0 +1,190 @@
+From e9accf0ed4d3f99a93cedebed325ccf9b86e4d85 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Fri, 6 Nov 2026 02:15:36 +0100
+Subject: [PATCH 09/11] drm/asahi: g17: read-only fast-die limiter view in
+ debugfs
+
+aurora-g17/fastdie prints the GPU firmware's fast-die limiter state on
+the 25G83 graph: the power configuration's limiter words (active flag,
+GPU die temperature x100, target, release, PI terms, performance-state
+cap, the cap and target with their reasons) and the power-state caps.
+
+Read only: 32-bit loads of host-allocated memory the firmware writes,
+under the device mutex. No MMIO, no firmware message, no wake. The
+25G83 builder keeps the power-state object index for it.
+
+For Wallace's GPU throttle test.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 14369efd11de89574cba0ab2d5150a8b604f29e6)
+---
+ drivers/gpu/drm/asahi/g17/fastdie.rs         | 19 ++++++
+ drivers/gpu/drm/asahi/g17/initdata.rs        |  3 +
+ drivers/gpu/drm/asahi/g17/initdata/v25g83.rs | 62 ++++++++++++++++++++
+ drivers/gpu/drm/asahi/g17/mod.rs             |  7 +++
+ 4 files changed, 91 insertions(+)
+ create mode 100644 drivers/gpu/drm/asahi/g17/fastdie.rs
+
+diff --git a/drivers/gpu/drm/asahi/g17/fastdie.rs b/drivers/gpu/drm/asahi/g17/fastdie.rs
+new file mode 100644
+index 0000000000000..eb25b7101318a
+--- /dev/null
++++ b/drivers/gpu/drm/asahi/g17/fastdie.rs
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-2.0-only OR MIT
++
++//! Wallace: a read-only view of the GPU firmware's fast-die thermal limiter (25G83 graph), for the
++//! throttle test. It samples host-allocated words the firmware writes, under the device mutex, and
++//! never wakes the firmware, sends a message or touches MMIO.
++
++/// `aurora-g17/fastdie`: one line of `name=value` words, see `InitData::write_fastdie()`.
++pub(super) struct View(pub(super) kernel::sync::Arc<super::Shared>);
++
++impl kernel::debugfs::Writer for View {
++    fn write(&self, f: &mut kernel::fmt::Formatter<'_>) -> kernel::fmt::Result {
++        let state = self.0.state.lock();
++        let Some(firmware) = state.as_deref() else {
++            return writeln!(f, "online=0");
++        };
++        write!(f, "sampled_ns={} ", super::now_ns())?;
++        firmware.init.write_fastdie(f)
++    }
++}
+diff --git a/drivers/gpu/drm/asahi/g17/initdata.rs b/drivers/gpu/drm/asahi/g17/initdata.rs
+index 56e7335a23bd2..86f36414593e1 100644
+--- a/drivers/gpu/drm/asahi/g17/initdata.rs
++++ b/drivers/gpu/drm/asahi/g17/initdata.rs
+@@ -191,6 +191,8 @@ pub(super) struct InitData {
+     render_pages: usize,
+     render_runs: usize,
+     render_blocks: core::ops::Range<usize>,
++    /// Wallace: the 25G83 power-state object, for the read-only fast-die view.
++    power_state_25g83: Option<usize>,
+ }
+ 
+ /// Placement inputs shared by the build steps.
+@@ -290,6 +292,7 @@ impl InitData {
+             render_pages: 0,
+             render_runs: 0,
+             render_blocks: 0..0,
++            power_state_25g83: None,
+         }
+     }
+ 
+diff --git a/drivers/gpu/drm/asahi/g17/initdata/v25g83.rs b/drivers/gpu/drm/asahi/g17/initdata/v25g83.rs
+index f7b1952685761..cdd9bcba14768 100644
+--- a/drivers/gpu/drm/asahi/g17/initdata/v25g83.rs
++++ b/drivers/gpu/drm/asahi/g17/initdata/v25g83.rs
+@@ -104,6 +104,7 @@ impl InitData {
+             false => self.object(objects.aon)?.gpu_va(),
+         };
+         let power_state_va = self.object(objects.power_state)?.gpu_va();
++        self.power_state_25g83 = Some(objects.power_state);
+         let firmware_area_va = self.object(objects.firmware_area)?.gpu_va();
+         let firmware_area_2_va = match objects.firmware_area_2 {
+             Some(index) => self.object(index)?.gpu_va(),
+@@ -257,3 +258,64 @@ impl InitData {
+         Ok(())
+     }
+ }
++
++/// Wallace: the fast-die limiter words of the power configuration, as offsets from its start, in
++/// the order printed. The firmware keeps the GPU die temperature x100 at
++/// 0x2264, sets 0x2260 while it limits, holds target 0x22c4 = min(T, power state 0xc8) and release
++/// 0x2270 = min(target - 500, 0xcc), runs a PI controller in 0x22c0/0x22e8/0x22ec/0x22f0, and caps
++/// the performance state x100 at 0x22f8; 0x44..0x50 are the cap and the chosen target with their
++/// reasons (fast-die is reason 3).
++const FASTDIE_POWER_CONFIG: &[(&str, usize)] = &[
++    ("active", 0x2260),
++    ("temp_cc", 0x2264),
++    ("sensor_mask", 0x2268),
++    ("target_cc", 0x22c4),
++    ("release_cc", 0x2270),
++    ("delta_cc", 0x22bc),
++    ("filtered", 0x22c0),
++    ("error", 0x22e8),
++    ("integrator", 0x22ec),
++    ("output", 0x22f0),
++    ("pstate_cap_x100", 0x22f8),
++    ("pstate_cap_b", 0x22fc),
++    ("cap", 0x44),
++    ("cap_reason", 0x48),
++    ("target_pstate", 0x4c),
++    ("target_reason", 0x50),
++];
++
++/// Wallace: the power-state words the limiter reads (caps in 0.01 C, apply flag).
++const FASTDIE_POWER_STATE: &[(&str, usize)] = &[
++    ("ps_apply", 0xc4),
++    ("ps_target_cap_cc", 0xc8),
++    ("ps_release_cap_cc", 0xcc),
++    ("ps_override", 0xe8),
++];
++
++impl InitData {
++    /// Wallace: prints the fast-die limiter state, one `name=value` per word. Read only: single
++    /// 32-bit loads of host-allocated memory the firmware writes; no MMIO, no firmware message.
++    pub(crate) fn write_fastdie(&self, f: &mut kernel::fmt::Formatter<'_>) -> kernel::fmt::Result {
++        let Some(power_state) = self.power_state_25g83 else {
++            return writeln!(f, "graph=not-25g83");
++        };
++        let (Ok(bundle), Ok(state)) = (self.object(self.bundle), self.object(power_state)) else {
++            return writeln!(f, "objects=unavailable");
++        };
++        write!(f, "graph=25g83")?;
++        for &(name, offset) in FASTDIE_POWER_CONFIG {
++            match bundle.word(v::POWER_CONFIG + offset) {
++                Ok(word) => write!(f, " {}={:#x}", name, word.load(Ordering::Relaxed))?,
++                Err(_) => write!(f, " {}=?", name)?,
++            }
++        }
++        for &(name, offset) in FASTDIE_POWER_STATE {
++            match state.word(offset) {
++                Ok(word) => write!(f, " {}={:#x}", name, word.load(Ordering::Relaxed))?,
++                Err(_) => write!(f, " {}=?", name)?,
++            }
++        }
++        writeln!(f)
++    }
++}
++
+diff --git a/drivers/gpu/drm/asahi/g17/mod.rs b/drivers/gpu/drm/asahi/g17/mod.rs
+index ffb0c20d0267f..54ec6523d1362 100644
+--- a/drivers/gpu/drm/asahi/g17/mod.rs
++++ b/drivers/gpu/drm/asahi/g17/mod.rs
+@@ -38,6 +38,7 @@ mod trace;
+ pub(crate) use dependency::inherited_error;
+ mod capacity;
+ mod event;
++mod fastdie;
+ mod feed;
+ mod fence;
+ mod freelist;
+@@ -1153,6 +1154,7 @@ pub(crate) struct Gpu {
+     _capacity: Pin<KBox<kernel::debugfs::File<capacity::View>>>,
+     _reports: Pin<KBox<kernel::debugfs::File<reports::View>>>,
+     _power: Pin<KBox<kernel::debugfs::File<reports::PowerView>>>,
++    _fastdie: Pin<KBox<kernel::debugfs::File<fastdie::View>>>,
+ }
+ 
+ impl Gpu {
+@@ -1293,6 +1295,10 @@ impl Gpu {
+             directory.read_only_file(c"power", reports::PowerView(shared.clone())),
+             GFP_KERNEL,
+         )?;
++        let fastdie = KBox::pin_init(
++            directory.read_only_file(c"fastdie", fastdie::View(shared.clone())),
++            GFP_KERNEL,
++        )?;
+         let stats = Arc::new(
+             crate::stats::StatsSnapshot {
+                 g17_reader: Some(stats::Reader(shared.clone())),
+@@ -1312,6 +1318,7 @@ impl Gpu {
+                 _capacity: capacity,
+                 _reports: reports,
+                 _power: power,
++                _fastdie: fastdie,
+             },
+             GFP_KERNEL,
+         )?;
+
