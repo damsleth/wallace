@@ -46,13 +46,14 @@ jobs:
               git fetch -q --depth=1 "$AURORA_REPO" "$AURORA_BASE" && git checkout -q FETCH_HEAD
               git -c user.name=wallace-ci -c user.email=ci@example.com am -q /w/patches/linux-wallace-7.3/0*.patch
               # Aurora pins a layout-fixed bindgen 0.73.2; keep it outside the tree, the build script runs git clean -x.
-              # Its compile check emits #[allow(unnecessary_transmutes)], unknown to Debian rustc 1.85, so the tool
-              # alone is built with rustc 1.90; the kernel keeps the container toolchain.
+              # Its self-test compiles bindgen output with --deny=unknown-lints, and that output carries
+              # #[allow(unnecessary_transmutes)], a lint rustc 1.85 lacks. So cargo builds the tool with the container
+              # rustc (as the lab does), while `rustc` on PATH, which only the self-test calls, is 1.90.
               python3 -c "import urllib.request as u; u.urlretrieve(\"https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu/rustup-init\", \"/build/rustup-init\")"
               chmod +x /build/rustup-init
-              export RUSTUP_HOME=/build/rustup CARGO_HOME=/build/cargo
-              /build/rustup-init -q -y --no-modify-path --profile minimal --default-toolchain 1.90.0
-              PATH=/build/cargo/bin:$PATH python3 tools/aurora-bindgen/build.py --output-dir /build/bindgen >/out/bindgen-build.log
+              RUSTUP_HOME=/build/rustup CARGO_HOME=/build/cargo /build/rustup-init -q -y --no-modify-path --profile minimal --default-toolchain 1.90.0
+              mkdir -p /build/test-rustc && ln -s /build/rustup/toolchains/1.90.0-*/bin/rustc /build/test-rustc/rustc
+              RUSTC=/usr/bin/rustc PATH=/build/test-rustc:$PATH python3 tools/aurora-bindgen/build.py --output-dir /build/bindgen >/out/bindgen-build.log
               SRCREPO=/build/linux BUILD_DIR=/build/linux REF=HEAD AURORA_PROFILE=daily ARTIFACT_SUFFIX=daily \
                 BINDGEN=/build/bindgen/bin/bindgen bash /w/scripts/t6040-kbuild-aurora.sh'
 
