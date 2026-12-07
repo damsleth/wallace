@@ -1,0 +1,63 @@
+# Build the Wallace 7.3 daily kernel (Aurora ce759008 + patches/linux-wallace-7.3, AURORA_PROFILE=daily)
+# natively on the free arm64 runner and attach Image + DTBs to a release.
+# This is the daily without the v7.3.3 merge, and the release is not a boot object: nothing here is preflighted
+# (docs/BUILD_RECIPE.md) or enrolled.
+name: kernel 7.3 daily
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - patches/linux-wallace-7.3/**
+      - dts/aurora/**
+      - scripts/t6040-kbuild-aurora.sh
+      - scripts/containers/kbuild-trixie.Containerfile
+      - .github/workflows/kernel-7.3-daily.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kernel-7.3-daily
+  cancel-in-progress: true
+
+env:
+  AURORA_REPO: https://github.com/aurora-silicon/linux.git
+  AURORA_BASE: ce759008810c67190920e0aa617b3c5f26098cb2
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kbuild container
+        run: docker build -q -t wallace-kbuild -f scripts/containers/kbuild-trixie.Containerfile scripts/containers
+
+      - name: Fetch Aurora, apply the carries, build
+        run: |
+          mkdir -p "$RUNNER_TEMP/build" "$RUNNER_TEMP/out/dts-aurora"
+          cp dts/aurora/* "$RUNNER_TEMP/out/dts-aurora/"
+          docker run --rm -v "$PWD:/w:ro" -v "$RUNNER_TEMP/build:/build" -v "$RUNNER_TEMP/out:/out" \
+            -e AURORA_REPO -e AURORA_BASE wallace-kbuild bash -euo pipefail -c '
+              git init -q /build/linux && cd /build/linux
+              git fetch -q --depth=1 "$AURORA_REPO" "$AURORA_BASE" && git checkout -q FETCH_HEAD
+              git -c user.name=wallace-ci -c user.email=ci@example.com am -q /w/patches/linux-wallace-7.3/0*.patch
+              # Aurora pins a layout-fixed bindgen 0.73.2; keep it outside the tree, the build script runs git clean -x
+              python3 tools/aurora-bindgen/build.py --output-dir /build/bindgen >/out/bindgen-build.log
+              SRCREPO=/build/linux BUILD_DIR=/build/linux REF=HEAD AURORA_PROFILE=daily ARTIFACT_SUFFIX=daily \
+                BINDGEN=/build/bindgen/bin/bindgen bash /w/scripts/t6040-kbuild-aurora.sh'
+
+      - name: Release Image and DTBs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          sha256sum Image-daily *.dtb config-daily >SHA256SUMS
+          tag="linux-7.3-daily-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Wallace 7.3 daily kernel (${GITHUB_SHA::7})" \
+            --notes "Aurora \`${AURORA_BASE::8}\` + \`patches/linux-wallace-7.3\`, \`AURORA_PROFILE=daily\`, built on \`ubuntu-24.04-arm\` (run ${GITHUB_RUN_ID}). Experimental: not a boot object, not preflighted, and without the \`v7.3.3\` merge the lab's daily carries." \
+            Image-daily *.dtb config-daily SHA256SUMS

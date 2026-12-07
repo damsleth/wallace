@@ -40,6 +40,9 @@ upstream.
   the current kernel line: Wallace's carries on top of
   [Aurora Silicon's](https://github.com/aurora-silicon/linux) M4 kernel
   `ce759008`, with mainline `v7.3.3` merged in for the daily build.
+  [Releases](https://github.com/damsleth/wallace-project/releases) carry an
+  `Image` and the daily DTBs built from this series on Aurora (without the
+  `v7.3.3` merge) by the `kernel 7.3 daily` workflow.
 - `dts/`: T6040/J614s device-tree sources and their validation checklist.
 - `scripts/`: host-side build, boot, image and verification tooling.
 - `docs/`: [build recipe](docs/BUILD_RECIPE.md), [runbook](docs/RUNBOOK.md),
