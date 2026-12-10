@@ -1,0 +1,26 @@
+From: CJ Damsleth <kim@damsleth.no>
+Subject: [PATCH] media: apple: avd: no recovery reset on T6040
+
+Source record for f40d4a6e331088617e741dd14b5c238102138421, not a
+boot artifact. After a decoder fault the driver parks the decoder and
+pulses the AVD_SYS reset. On the J616C (T6041) the machine hangs right
+after that reset, so that variant stays parked. T6040 has the same PMGR
+block, and AVD_SYS is an axi2af domain on it: macOS closes the bridge
+across this reset and the PMGR driver does not. Stay parked on T6040 too
+until a reset that runs the bridge sequence has passed on the rig.
+Players fall back to software decode.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+diff --git a/drivers/media/platform/apple/avd/avd-drv.c b/drivers/media/platform/apple/avd/avd-drv.c
+--- a/drivers/media/platform/apple/avd/avd-drv.c
++++ b/drivers/media/platform/apple/avd/avd-drv.c
+@@ -523,7 +523,7 @@
+ 	.submit_offset = 0x40,
+ 	.submit_queue_max_offset = 0x44,
+ 	.submit_queue_status_offset = 0x7c,
+-	.quirks = AVD_QUIRK_HEVC_V5_HEADER,
++	.quirks = AVD_QUIRK_HEVC_V5_HEADER | AVD_QUIRK_NO_RECOVERY_RESET,
+ };
+ 
+ static const struct avd_variant avd_t6041_variant = {
