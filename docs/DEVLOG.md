@@ -519,6 +519,11 @@ Wallace hardware results. Offline integration/tracing plans are 6002/6003.
   **Correction (2026-12-02):** the local paired ADT has `dcpext0`; Aurora's 26.6.2 J614s trial used `dcpext2`.
   The HDMI route and PMP request remain unresolved. See the paired-firmware review
   and ticket 5068. Rule 2e holds both PMP target assumptions until identified; the converter GPIOs remain identified.
+  **Update (2026-12-10, static analysis; hypotheses until hardware confirms them):** macOS assigns the display pipe at
+  connect time by role and domain (the first external display gets `dcpext0`, the second `dcpext1`). `dp855` is the
+  internal panel TCON on `spi4`, not the HDMI converter; `pcon0` is programmed by the DCP firmware over DPCD, so no
+  host converter driver is expected (inferred). Rule 2e still holds both PMP target assumptions
+  (`historical records`).
 - The October 8 upstream-style HID DT failed wakeup; a rebased older
   `t604x-old-dchid-working` branch worked. Preserve proven v2 input behavior.
 - m1n1 WFI bootargs fix 689 and chainload repair 719 are merged. Refresh paired
@@ -561,6 +566,22 @@ surviving component pins are not the exact externally tested branch.
 
 Do not repeat these without new evidence:
 
+- **ISP clock scratch is 8 bytes, not 4 (5067, 2026-12-10):** macOS passes an 8-byte clock scratch (`0x5003D0FA8`) and
+  an 8-byte bandwidth scratch (`0x504824000`) with no PMP doorbell. `patches/t6040-5067-isp-clock-width-f40.patch`
+  (changing T6040 `clock_size` from 8 to 4) would make the ISP firmware write to base 0 and was deleted. Neither
+  unexplained DAPF window is needed for the camera start (`historical records`).
+- **MTP kexec k2 crash is a firmware stack bug, not overwritten `__OS_LOG` DRAM (2017, 2026-12-10):** MTP firmware
+  never reads its DRAM `__OS_LOG` segment. Its `os_log` source node sits on `main`'s stack and gets clobbered; AP
+  QUIESCED (`0x10`) clears the registered flag so AP ON in k2 re-sends it and faults. The memreserve / no-map lead is
+  closed. Candidate fix: park AP at `0x201` with IOP QUIESCED and carry the syslog buffer (`historical records`).
+- **HDMI `dp855` and fixed-pipe assumptions (5068, 2026-12-10):** `dp855` is the panel TCON on `spi4`, not the HDMI
+  converter. `pcon0` is driven by DCP firmware over DPCD, and external pipes are chosen at connect time (`dcpext0`
+  first, `dcpext1` second) rather than fixed per port (`historical records`).
+- **AVD recovery reset without closing the axi2af bridge (5066, 2026-12-10):** macOS closes the axi2af bridge around
+  `AVD_SYS` reset; Linux does not. `patches/t6040-5066-avd-no-recovery-reset-f40.patch` is added as a source record
+  (not built) (`historical records`).
+- **AFE reset request `0xA2` does not reload firmware (2011, 2026-12-10):** macOS answers `{0xA2, iface}` with a power
+  3 -> 2 pulse (`gp1c`) and no new `0x95` upload; the firmware keeps the newest buffer mapped (`historical records`).
 - **Frozen duration on w4:** the kernel timestamps advance by 0.69 s during the 398.9 s freeze in
   2023 cycle 2. Use the increase in `BOOTTIME − MONOTONIC`.
   The remaining 8.8 s were awake. Subtract their energy before calculating frozen watts.

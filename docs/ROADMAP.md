@@ -42,9 +42,11 @@ The w4 suspend tests saved little power; the root keeps sleep masked. Suspend (5
 audio, camera and video remain separate work. The thermal stops and other hardware rules are in
 NEXT_STEPS.md and AGENTS.md.
 
-External displays need a firmware-paired J614s route and write review (5068). Local `dcpext0` and Aurora's
-26.6.2 `dcpext2` result leave HDMI routing unresolved. Rule 2e holds both PMP target assumptions until identified;
-the converter GPIOs remain identified. Ticket 3023 audits Thunderbolt picture and PCIe-C after 5068.
+External displays need a firmware-paired J614s route and write review (5068). Static reads of macOS (2026-12-10,
+hypotheses until the rig confirms them) say the display pipe is assigned at connect time (one external display takes
+`dcpext0`, a second takes `dcpext1`) and that the DCP firmware programs the HDMI converter over DPCD, so no host
+driver for the converter is expected. Rule 2e holds both PMP target assumptions until identified; the converter
+GPIOs remain identified. Ticket 3023 audits Thunderbolt picture and PCIe-C after 5068.
 
 ## H. Persistent distro
 
