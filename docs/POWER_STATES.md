@@ -38,7 +38,8 @@ Tags as in the rest of the repo: **C** = seen in a log or in code, **I** = infer
 | Method | What it reads | Works while frozen? | Works on the charger? | Caveats |
 |---|---|---|---|---|
 | **Battery gauge delta** | `macsmc-battery/energy_now` before and after, divided by the time | **Yes** (the method 5076 used) | No: needs the machine on battery | Coarse: `energy_now` moves in 1 mAh steps, ~11.4 mWh each (`historical records` §2). The 5076 frozen delta (193.8 mWh) is exactly 17 steps and the awake delta (285 mWh) 25 steps, so each figure carries a few percent of quantisation error. Right after leaving 100 % the gauge jumped +0.627 Wh at unplug (58.824 Wh in `c1-pre.txt` → 59.451 Wh in `c2-pre.txt`). A firm number needs a 30-60 min freeze at mid charge (5076 README, NEXT_STEPS). |
-| **Battery coulomb counter `BAAC`** | `macsmc-battery/charge_counter`. On w4 the unit is mC; divide by 3.6 for µAh. | **Yes on w4:** 2023 cycle 2 | No: the battery must discharge | Use deltas on the same boot. Subtract awake energy using `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`. Check the pinned kernel before selecting counter units. |
+| **Battery coulomb counter `BAAC`** | `macsmc-battery/charge_counter`. On w4 the unit is mC; divide by 3.6 for µAh. | **Yes on w4:** 2023 cycle 2 | No: the battery must discharge | Use deltas on the same boot. Subtract awake energy using `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC`. Check the pinned kernel before selecting counter units. `BACC` is the counter's sample count, about one a second: read it next to `BAAC` to see whether the SMC kept integrating through the freeze (it did through macOS sleep, 2026-12-10; untested under Linux s2idle). |
+| **SMC energy accumulators, macOS side** | `scripts/t6040-macos-power-sample.sh`: accumulated system load and adapter input with their sample counts (AppleSmartBattery `PowerTelemetryData`, SMC key `zSPp`) | **Through macOS sleep** (inferred: the counts advanced one per second of wall time across 65 min of sleep) | **Yes** | macOS only: Linux does not read `zSPp`. Awake seconds around a short sleep outweigh the sleep; measure over hours. No sudo. |
 | **Battery `power_now`** | `macsmc-battery/power_now`, instantaneous | No: Linux is not running to read it | Reads 0 at full charge on AC | One sample, not an average. |
 | **SMC power sensors** | `PSTR` (total system), `PDTR` (AC input), `SBAP` (battery), `PHPC`, `PMVR` (3.8 V rail; reads 0 on J614s). On battery `PSTR` = `SBAP` + `PDTR` to within ±3 µW in 30 of 30 samples, so `PSTR` is computed as battery plus DC-in power (`historical records` §1). Read through `macsmc_power.log_power=1` (one dmesg line per second) or through `macsmc_hwmon` (labels "Total System Power", "AC Input Power", "Battery Power", "Heatpipe Power", "3.8 V Rail Power": `dts/t6040-j614s-smc-hwmon.dtsi`) | No: instantaneous, and the AP must be awake to read them | **Yes**: `PSTR` is system power independent of the charger | `log_power` itself wakes the AP every second. Whether `PHPC` is the CPU complex alone is U: the log calls it "CPU", the hwmon label says "Heatpipe Power" (earlier analysis). Boot-to-boot idle varies by ~0.4 W (earlier analysis). |
 
@@ -178,7 +179,8 @@ flowchart TD
 
 **No macOS power number has been measured on this machine**, awake or asleep. Ticket 5060 lists macOS sleep power as U,
 and ticket 2021 part A (compare `PSTR` with
-`powermetrics` under macOS) has not run yet.
+`powermetrics` under macOS) has not run yet. A method for the sleep figure that needs no sudo exists since 2026-12-10
+(§2, SMC energy accumulators); the measurement itself has not been taken.
 
 What we do know is the mechanism (C/I):
 - **Awake idle:** cores idle in WFE or retention WFI only; cluster gating is left to hardware; long idle is handled by
@@ -270,7 +272,8 @@ Other tickets on the way to a sleep CJ can use daily:
 
 ## 9. Numbers we do not have yet
 
-- Any macOS power figure on this machine (idle, display sleep, system sleep). Ticket 2021 part A; 5060.
+- Any macOS power figure on this machine (idle, display sleep, system sleep). Ticket 2021 part A; 5060. The sleep
+  figure has a method (§2) and waits for one overnight run.
 - A long (≥1 h), mid-charge frozen measurement by `BAAC` delta (2023 cycle 2 was 399 s).
 - The panel's share, and whether it was lit during the 5076 freezes (inferred lit, not recorded).
 - What `PHPC` covers, and whether the PMU readings overlap it.

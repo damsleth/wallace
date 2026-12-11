@@ -582,6 +582,14 @@ Do not repeat these without new evidence:
   (not built) (`historical records`).
 - **AFE reset request `0xA2` does not reload firmware (2011, 2026-12-10):** macOS answers `{0xA2, iface}` with a power
   3 -> 2 pulse (`gp1c`) and no new `0x95` upload; the firmware keeps the newest buffer mapped (`historical records`).
+- **No SoC rail level vote is missing for AVD (5066, 2026-12-10):** the PMP's SoC-domain level is one vote; the PMC
+  arbitrates the rail. Aurora's `t6040.dtsi` already holds the rail at its highest state while AVD is active
+  (`pmc_soc_max`, in the pinned w733a DTB). Do not add an `apple,dvfs` level vote; only AVD's PMP request bit (a
+  `report@17` entry) is not cast (`historical records`).
+- **A trackpad reset request is not an idle pad (2011 / 2017, 2026-12-10):** the touch controller sends a frame on
+  every scan, touched or not (about every 32 ms awake, about every 4 s with the AP parked; the time unit is
+  inferred), against firmware watchdogs of 2.5 s and 10 s. An `a2 01` that no "bootload failed" precedes means the
+  controller stopped. macOS's kexts send the trackpad no start-up report (`historical records`).
 - **Frozen duration on w4:** the kernel timestamps advance by 0.69 s during the 398.9 s freeze in
   2023 cycle 2. Use the increase in `BOOTTIME − MONOTONIC`.
   The remaining 8.8 s were awake. Subtract their energy before calculating frozen watts.
