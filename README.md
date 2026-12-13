@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="branding/wallace-logo.png" alt="Wallace, a Wallace's standardwing perched on a branch" width="220">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/wallace-v0.3/lockups/wallace-lockup-dark.png">
+    <img src="branding/wallace-v0.3/lockups/wallace-lockup-light.png" alt="Project Wallace: a Wallace's standardwing beside the Wallace wordmark" width="620">
+  </picture>
 </p>
 
 # Project Wallace
@@ -49,7 +52,7 @@ upstream.
   [devlog](docs/DEVLOG.md), [power states](docs/POWER_STATES.md),
   [SPMI safety](docs/SPMI_SAFETY.md) and [roadmap](docs/ROADMAP.md). They are
   written for the agents running the lab, so they are terse and imperative.
-- `branding/`: the Wallace mascot concept pack (v0.1, work in progress).
+- `branding/`: the Wallace mascot identity pack (v0.3, concept stage).
 
 Wallace builds directly on the [Asahi Linux](https://asahilinux.org/)
 project's kernel, bootloader and reverse-engineering work, and on Aurora
