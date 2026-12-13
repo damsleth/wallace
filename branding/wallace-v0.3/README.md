@@ -45,7 +45,7 @@ For icons smaller than 32px, the detail-heavy bird is inherently difficult to re
 - The original full-size mascot and separate mark are related but were generated independently, so exact character construction details may differ. The icon should be treated as a concept-stage companion to the mascot until a final unified vector master exists.
 - Current reference turnarounds are concept drawings and are not mechanically consistent model sheets. The bright-white shape on the beak and eye may need manual retouching.
 - The Hexley references and third-party wildlife photographs used to discuss visual directions are not included in the pack.
-- **Licensing:** This pack does not assign a new redistribution license to the artwork. Review licensing and provenance as part of the project's public asset policy before wider reuse; do not assume the repository's MIT license automatically covers each asset.
+- **Licensing:** The artwork in this pack is covered by the repository's MIT license (see `LICENSE` at the repo root).
 
 ### Palette
 
@@ -58,4 +58,4 @@ For icons smaller than 32px, the detail-heavy bird is inherently difficult to re
 | Plume ivory | `#F7E8D1` |
 | Coral accent | `#FF7A7A` |
 
-Design checkpoint: **v0.3, 2026-12-07**. Earlier v0.1 remains a separate archive.
+Design checkpoint: **v0.3, 2026-12-07**. Earlier v0.1 is in the git history only.
