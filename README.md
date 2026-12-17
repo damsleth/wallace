@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="branding/wallace-v0.3/lockups/wallace-lockup-dark.png">
-    <img src="branding/wallace-v0.3/lockups/wallace-lockup-light.png" alt="Project Wallace: a Wallace's standardwing beside the Wallace wordmark" width="620">
+    <source media="(prefers-color-scheme: dark)" srcset="branding/wallace-v0.4/lockups/wallace-lockup-dark.png">
+    <img src="branding/wallace-v0.4/lockups/wallace-lockup-light.png" alt="Project Wallace: a Wallace's standardwing beside the Wallace wordmark" width="416">
   </picture>
 </p>
 
