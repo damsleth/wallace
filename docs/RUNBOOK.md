@@ -91,6 +91,12 @@ attached and a console reader running *before* the reboot.
 Keep the `pkill` pattern anchored so it cannot match another process. Use this
 only between runs; `boot-dcuart.sh` manages its own reader during a boot.
 
+**kisd and the console reader can die silently mid-window** (2026-12-17), even
+with the `deviceinterfaced` watcher running. A no-argument
+`scripts/t6040-debugusb-console.sh` re-attaches the console under a running
+Linux. Before any reboot whose teardown is evidence, write a marker to
+`/dev/kmsg` over ssh and wait for it in the console log.
+
 ## 3. Chainload
 
 For a ticket-specific raw object:
@@ -218,7 +224,24 @@ for the daily, `REF=` for the branch):
 - It runs `git clean -x` before every build: reused build dirs gave different Images on the Mac and BUILDHOST.
 - It pins `KBUILD_BUILD_VERSION`, which defaults to 1. An unpinned build mixes `#` and `#N` UTS strings, so two
   builds never twin.
-- Twin every daily on the Mac and BUILDHOST before enrolling it. The details are in BUILD_RECIPE.
+- Twin every daily on two hosts before enrolling it. The details are in BUILD_RECIPE.
+- **Build hosts (2026-12-17):** no more full kernel builds on BUILDHOST. A full Wallace 7.3 build took 43 minutes
+  there on 2 vCPUs, against 4.5 minutes on the M4's macOS under Docker Desktop (2026-11-11). Build on the M1, or on
+  the M4 when it runs macOS. If only the DTB changes, rebuild the DTB and repack the object; do not rebuild the
+  kernel.
+
+**Build on the M1 by default** (2026-12-17). The
+podman VM has 10 CPUs and 20 GiB, and a clean build takes about 8 minutes here (12 for the very first one, which clones) against about 43 minutes on BUILDHOST's 2 vCPUs:
+
+    scripts/t6040-m1-kbuild-aurora.sh ~/code/linux-build-out/<new-dir> <suffix> REF=<sha> AURORA_PROFILE=daily-dcp \
+        KBUILD_BUILD_TIMESTAMP=<pinned>
+
+- Attach the sparsebundle first (below). The tree is mounted read-only at `/home/user/code/linux`, the BUILDHOST path.
+- `/build` is the podman volume `aurora73-build` on the VM's own disk, not virtiofs. Keep `BUILD_DIR` at its default
+  `/build/aurora-wallace`, because Rust embeds the path. The wrapper runs one build at a time.
+- The image is `localhost/wallace-kbuild:trixie`, built from `scripts/containers/kbuild-trixie.Containerfile`. Aurora's
+  patched bindgen lives in `~/code/linux-build-out/aurora-bindgen` (the BUILDHOST build, `SHA256SUMS` checked).
+- No full kernel builds on BUILDHOST (43 min there against about 8 on the M1 and 4.5 on the M4). The second host of a cross-host twin is the M4's macOS when it is running, otherwise run the second build on the M1 too. BUILDHOST stays fine for device-tree checks and small tool builds.
 
 The rest of this section is the frozen 7.1 line (`scripts/t6040-kbuild.sh`).
 
@@ -257,9 +280,13 @@ The host Linux tree needs a mounted case-sensitive filesystem before starting th
 context has no daemon). Check the bind mounts before building. Use
 `docker exec kbuild bash /out/run-build.sh <suffix> VAR=1 …` (5019 flag set
 built in; logs to `/out/<suffix>.log`). A fresh 14-core kernel build, clone
-included, takes about 3 minutes (5034).
+included, takes about 3 minutes (5034); a full Wallace 7.3 build took 4.5 minutes
+on the M4 (2026-11-11).
 
-### On BUILDHOST (build host since 2026-11-02)
+### On BUILDHOST (no full kernel builds since 2026-12-17)
+
+Since 2026-12-17 BUILDHOST does no full kernel builds (43 minutes on its 2 vCPUs). The notes below remain for
+DTB checks and for reproducing older builds.
 
 BUILDHOST (Azure aarch64, 2 vCPU, 16 GB) builds natively in rootless podman:
 image `localhost/wallace-kbuild:bookworm` = `debian:bookworm` + the kbuild deps (gcc
@@ -390,7 +417,16 @@ fresh rolling build. Never attach two roots to one VM (same ext4 UUID).
 On the M4, writes `/Volumes/linux/wallace-root-arch.img` from the qcow2 and copies
 the live Alpine root's SSH host keys into it (secrets, never into git); prints
 size, sha256 and key fingerprints. The live Alpine image is attached read-only.
-Allow space for a full staged image on the verified `linux` partition. Keep a separate rollback copy after placement.
+Allow space for a full staged image on the verified `linux` partition. **It overwrites
+`wallace-root-arch.img` (`mv -f`) and keeps no copy:** rename the current root to
+`wallace-root-arch.<sha8>.img` from macOS first, and keep any older root that a
+staged boot object still selects. `DST_NAME=<name>.img` places under a new name and
+never replaces a file. The Aurora Mesa packages must sit in
+`~/code/linux-build-out/pkg/mesa-aurora/` (or `mesa-aurora-edge/` when building with
+`MESA=aurora-edge` for the Mesa 27 / Vulkan 1.4 edge root) under their exact names: exFAT
+cannot store the epoch `:`, so the copies on `/Volumes/linux` cannot be the build input.
+Optional audio/video userland packages (`AV=1`; speakers and camera, neither enabled by default)
+are built via `scripts/pkg/av/build.sh`.
 
     scripts/t6040-make-home-image.sh                                      # ~/vm/wallace-home.qcow2
     DEST=/Volumes/linux/wallace-home.img scripts/t6040-make-home-image.sh   # cutover, raw on exFAT

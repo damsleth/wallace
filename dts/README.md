@@ -1,8 +1,9 @@
 # T6040 / J614s device-tree sources and checklist
 
-Current as of 2026-08-03. The early bring-up checklist is complete enough to
-boot and exercise the board; this page now records what is verified and what
-still needs upstream-quality cleanup.
+The "Verified" list was written on 2026-08-03; the "Still open" table was
+updated on 2026-12-21. The early bring-up checklist is complete enough to boot
+and exercise the board; this page now records what is verified and what still
+needs upstream-quality cleanup.
 
 ## Verified
 
@@ -28,15 +29,13 @@ kernel tree; uncommitted kernel code is not part of the build.
 
 | Area | Required evidence |
 |---|---|
-| MM/SMP | Explain the copy-on-write fault before claiming stable 14-core userspace |
-| cpuidle/suspend | T6040 retention and locked-sysreg contract |
+| suspend | s2idle on the edge kernel (prepared, not run); a deeper sleep state |
 | panel backlight | Correct DCP/DWI ownership and bindings |
 | keyboard backlight | Working through `fpwm0` and `pwm-leds`; keep regression coverage |
-| trackpad | v2 power request and touch/haptics proven (230); daily integration (301) and upstream comparison (6002) |
-| USB host | Reversible HPM role/VBUS plus ATC/eUSB2/xHCI sequence |
-| NVMe | Fix the Linux first-I/O-CQ-wrap firmware assert |
-| GPU | Explicit G16-compatible kernel, firmware ABI, m1n1, and Mesa support |
-| audio/camera | ADT-backed nodes and upstream driver support |
+| USB host | Works on the right-hand port on the edge kernel; its device tree is not published here yet. USB 2 devices, hubs and the left ports are untested |
+| HDMI | Works on the edge kernel; its device tree is not published here yet. Audio, 4K and USB-C displays are untested |
+| speakers | Work on the edge kernel under speakerguardd; its device tree is not published here yet |
+| camera | Not working; the ISP node stays disabled |
 
 ## Validation for every DT change
 

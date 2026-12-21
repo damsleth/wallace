@@ -57,9 +57,13 @@ PKGS="$PKGS vulkan-icd-loader"
 # new ones pass on bare metal: niri first light, and NM+iwd on brcmfmac with AF_ALG.
 DESKTOP_DEFAULT=i3        # i3: wallace-x (Xorg + i3 on vt2) | niri: greetd + tuigreet -> niri on vt1
 GREETD_AUTOLOGIN=0        # 1: greetd starts niri for cj without a greeter (cj has no password until wallace-passwd)
-MESA=stock                # stock: ALARM mesa | aurora: G16 Mesa from 5049 (asahi GL/Vulkan); keep stock until 5050 renders
+MESA=aurora               # stock: ALARM mesa | aurora: Aurora's G16 Mesa (renders on hardware since 2026-12-17)
 CHARGE_LIMIT=80           # battery charge_control_end_threshold set at boot (CJ's SMC exception, 2026-11-08); 100 = off
 WIFI_STACK=wpa            # wpa: networkd + wpa_supplicant@wlan0 | nm-iwd: NetworkManager + iwd
+# Host MESA=aurora-edge (t6040-build-root.sh) sends /media/mesa.mode; without it the default above stands.
+[ ! -f /media/mesa.mode ] || MESA=$(cat /media/mesa.mode)
+# Host AV=1 sends /media/av.mode: speakers + camera userland (2026-12-21); off without it. Refuses MIC_DSP != 0.
+AV=0; [ ! -f /media/av.mode ] || AV=$(cat /media/av.mode)
 MIC_DSP=0                 # internal mics (5057): 0 raw only | mix: Aurora's J614 3-mic mix graph (no extra package; owner-tested on a J614s) | 1: Triforce beamformer (needs the pinned triforce-lv2 + lv2 packages below)
 DT=/media/arch-desktop
 # ALARM's tarball carries its own kernel, the full linux-firmware split and mkinitcpio.
@@ -213,6 +217,7 @@ install -d -m 0750 "$M/etc/polkit-1/rules.d"
 printf '// Wallace (2026-11-08): wheel (cj) may do every polkit action without a prompt, like its sudo.\npolkit.addRule(function(action, subject) {\n    if (subject.isInGroup("wheel")) {\n        return polkit.Result.YES;\n    }\n});\n' \
     > "$M/etc/polkit-1/rules.d/49-wallace-wheel.rules"
 install -D -m 0755 "$DT/wallace-home-cj" "$M/usr/local/libexec/wallace-home-cj"
+install -D -m 0644 "$DT/wallace-zshrc" "$M/usr/local/share/wallace/zshrc"
 install -D -m 0755 "$DT/wallace-passwd" "$M/usr/local/bin/wallace-passwd"
 printf '[Unit]\nDescription=/home/user from the shared home image, and cj'"'"'s saved password\nAfter=local-fs.target\nBefore=systemd-user-sessions.service greetd.service sshd.service\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/local/libexec/wallace-home-cj\n\n[Install]\nWantedBy=multi-user.target\n' \
     > "$M/etc/systemd/system/wallace-home-cj.service"
@@ -264,6 +269,7 @@ mkdir -p "$M/etc/systemd/system/sys-subsystem-net-devices-wlan0.device.wants"
 ln -sf /usr/lib/systemd/system/wpa_supplicant@.service \
     "$M/etc/systemd/system/sys-subsystem-net-devices-wlan0.device.wants/wpa_supplicant@wlan0.service"
 C systemctl enable systemd-networkd.service systemd-resolved.service >/dev/null
+C systemctl mask systemd-networkd-wait-online.service >/dev/null   # nothing needs network-online, and it can fail at boot
 elif [ "$WIFI_STACK" = nm-iwd ]; then
     # NetworkManager manages wired and WiFi; iwd is its WiFi backend (needs the kernel's
     # AF_ALG hash/skcipher and KEY_DH_OPERATIONS, in k2006 and the Wallace 7.3 daily, 2009).
@@ -436,6 +442,10 @@ MESA_SHA=5412308ff05a9e9294e5e791965cf11a91db4f812722254924e90e32728ba743
 VKA_PKG=vulkan-asahi-1:26.3.0_devel.20261108.g8ac88a26-1-aarch64.pkg.tar.xz
 VKA_SHA=c2e68f4c7c5baf802bdaa8bed87d05549ae9c3ab2ceba232c0a09597c0627c2f
 MESA_LLVM=23.1.4-1.1      # llvm-libs the packages were built against (their .BUILDINFO)
+EDGE_MESA_PKG=mesa-1:27.0.0_devel.20261217.g39a87856-1-aarch64.pkg.tar.xz
+EDGE_MESA_SHA=8cc30cc1a8986d658d92d302191a0dc289cd1302133cc75130c1cbd26f034cc8
+EDGE_VKA_PKG=vulkan-aurora-1:27.0.0_devel.20261217.g39a87856-1-aarch64.pkg.tar.xz
+EDGE_VKA_SHA=3a868e184abc80a876446ae9eb5aa4c02fa567120b2f624d54f5ecff05c23d16
 case "$MESA" in
 stock) ;;
 aurora)
@@ -452,11 +462,42 @@ aurora)
     mkdir -p "$M/tmp/mesa-aurora"; cp /media/mesa-aurora/*.pkg.tar.xz "$M/tmp/mesa-aurora/"
     C pacman -U --noconfirm --noprogressbar "/tmp/mesa-aurora/$MESA_PKG" "/tmp/mesa-aurora/$VKA_PKG"
     rm -rf "$M/tmp/mesa-aurora"
-    grep -q '^IgnorePkg *= *mesa vulkan-asahi' "$M/etc/pacman.conf" ||
-        sed -i '/^\[options\]/a IgnorePkg = mesa vulkan-asahi' "$M/etc/pacman.conf"
+    # llvm-libs too: libgallium is built against 23.1.4, a later -Syu must not move it.
+    grep -q '^IgnorePkg *= *mesa vulkan-asahi llvm-libs' "$M/etc/pacman.conf" ||
+        sed -i '/^\[options\]/a IgnorePkg = mesa vulkan-asahi llvm-libs' "$M/etc/pacman.conf"
     say "mesa now $(C pacman -Q mesa | cut -d' ' -f2), $(C pacman -Q vulkan-asahi)"
+    for f in aurora_dri.so asahi_dri.so apple_dri.so asahi_icd.json; do  # apple_dri: the DCP card (kmsro)
+        { C pacman -Qlq mesa vulkan-asahi | grep -q "/$f\$"; } || { echo "MESA=aurora: $f not installed"; exit 1; }
+    done
     ;;
-*) echo "MESA=$MESA: want stock or aurora"; exit 1 ;;
+aurora-edge)
+    # Edge Mesa for the edge kernel (aurora-wip 39a87856).
+    # Upstream renamed asahi -> aurora: the Vulkan package is vulkan-aurora, ICD aurora_icd.json. Built against
+    # ALARM's llvm 23.1.7 (no 23.1.4 toolchain survives); runs on the lock's llvm-libs 23.1.4 (same soname
+    # libLLVM.so.23.1, symbol version LLVM_23.1), so ldd must resolve everything below.
+    say "edge Mesa (aurora-wip 39a87856) over the stock set"
+    set -- "$EDGE_MESA_PKG" "$EDGE_MESA_SHA" "$EDGE_VKA_PKG" "$EDGE_VKA_SHA"
+    while [ $# -ge 2 ]; do
+        [ -f "/media/mesa-aurora-edge/$1" ] || { echo "MESA=aurora-edge: /media/mesa-aurora-edge/$1 missing (host MESA_EDGE_DIR)"; exit 1; }
+        [ "$(sha256sum "/media/mesa-aurora-edge/$1" | cut -d' ' -f1)" = "$2" ] || { echo "sha256 mismatch: $1"; exit 1; }
+        shift 2
+    done
+    llvm=$(C pacman -Q llvm-libs | cut -d' ' -f2)
+    [ "$llvm" = "$MESA_LLVM" ] || { echo "MESA=aurora-edge: root has llvm-libs $llvm, want the lock's $MESA_LLVM"; exit 1; }
+    mkdir -p "$M/tmp/mesa-aurora-edge"; cp "/media/mesa-aurora-edge/$EDGE_MESA_PKG" "/media/mesa-aurora-edge/$EDGE_VKA_PKG" "$M/tmp/mesa-aurora-edge/"
+    C pacman -U --noconfirm --noprogressbar "/tmp/mesa-aurora-edge/$EDGE_MESA_PKG" "/tmp/mesa-aurora-edge/$EDGE_VKA_PKG"
+    rm -rf "$M/tmp/mesa-aurora-edge"
+    grep -q '^IgnorePkg *= *mesa vulkan-aurora llvm-libs' "$M/etc/pacman.conf" ||
+        sed -i '/^\[options\]/a IgnorePkg = mesa vulkan-aurora llvm-libs' "$M/etc/pacman.conf"
+    say "mesa now $(C pacman -Q mesa | cut -d' ' -f2), $(C pacman -Q vulkan-aurora)"
+    for f in aurora_dri.so asahi_dri.so apple_dri.so aurora_icd.json libvulkan_aurora.so; do
+        { C pacman -Qlq mesa vulkan-aurora | grep -q "/$f\$"; } || { echo "MESA=aurora-edge: $f not installed"; exit 1; }
+    done
+    if C sh -c 'ldd /usr/lib/libgallium-*.so /usr/lib/libvulkan_aurora.so /usr/lib/libEGL_mesa.so.0 /usr/lib/libgbm.so.1' | grep 'not found'; then
+        echo "MESA=aurora-edge: unresolved libraries"; exit 1
+    fi
+    ;;
+*) echo "MESA=$MESA: want stock, aurora or aurora-edge"; exit 1 ;;
 esac
 # Internal-mic beamformer (5057, evidence/2026-11-09-t6040-5057-internal-mics.md), only with MIC_DSP=1.
 # Like MESA=aurora: an explicit, hash-pinned delta after the lock check, so the lock stays the ALARM set.
@@ -493,6 +534,69 @@ mix)
     say "triforce $(C pacman -Q triforce-lv2 | cut -d' ' -f2), lv2 $(C pacman -Q lv2 | cut -d' ' -f2)"
     ;;
 *) echo "MIC_DSP=$MIC_DSP: want 0, mix or 1"; exit 1 ;;
+esac
+# Speakers and camera userland (AV=1). Like MESA: a hash-pinned
+# delta after the lock check and the lock print, so the lock stays the ALARM set. Packages from scripts/pkg/av/
+# (built on an arm64 host); python-cffi, python-pycparser (the lock lacks them) and spandsp 3.1.2 (pipewire-audio needs
+# libspandsp.so.4, the lock has 0.0.6) are ALARM binaries.
+# - PipeWire: Aurora's 1.6.12 + patches 1000-1018 (provides pipewire-speaker-graph=3), only the seven splits the
+#   lock already has. speakerguardd v2 enables its own units; with no tuning its gate refuses and the amps stay at
+#   the kernel floor. aurora-speaker-upgrade downloads Apple's restore image: never enabled here, run by hand.
+# - The camera setfile (Apple data, from the build host) goes to /usr/lib/firmware/apple. v4l-utils is in the lock.
+AV_PKGS="
+alsa-card-profiles-1:1.6.12-1.2-aarch64.pkg.tar.xz 1e1c3d26aae590fd32df5cf8c26c13ddedb3c59ea890ad169ec58e185d1b6835
+alsa-ucm-conf-aurora-10.aurora2-15-any.pkg.tar.xz f5efac39eec51638a394fc72ffbe97b738dbb2377392844f427bb332599a7fff
+aurora-audio-4.1.aurora2-34.1-any.pkg.tar.xz ced9fbb0a9d5599e22971eacf99ab3baa46d9ccfa48a9f11b722939fdf35c7a6
+aurora-speaker-upgrade-0.1-0.57-any.pkg.tar.xz ba3ccf8cd0bb65ff5004871645c3fb4d719b292fd249744f980235692bba4463
+libpipewire-1:1.6.12-1.2-aarch64.pkg.tar.xz 6beef50965520483c1e1b60d20023d6dc7e74dac09f9a2bea25c81c2f717cc2c
+lzfse-1.0-1-aarch64.pkg.tar.xz e92113ba65626239790919cf8e754c79c5c2be8834cef9d782e58aac7791ad2a
+pipewire-1:1.6.12-1.2-aarch64.pkg.tar.xz 14879904aae9f6221f00579993f0f3362734c2b4723e265e5ca06f0e70cf2996
+pipewire-alsa-1:1.6.12-1.2-aarch64.pkg.tar.xz 9be5e7a2926da3a34adf192cd414e9ff8988612246ca323688f7671b753376a3
+pipewire-audio-1:1.6.12-1.2-aarch64.pkg.tar.xz df746cd2052329949e06d3fc1b5b549dd1e077ea330c4ebc8e0e7b795675d103
+pipewire-jack-1:1.6.12-1.2-aarch64.pkg.tar.xz 43b330709cefd0967a1557bf6f48e8a8ed2ca1530c626996c5ba35c5638fce14
+pipewire-pulse-1:1.6.12-1.2-aarch64.pkg.tar.xz 224325d2301ca2ea991de98f57bdc45cde6fcfbe5ca0202ede4719375707809b
+python-cffi-2.1.1-1-aarch64.pkg.tar.xz 261dad7b3a50cacd4b86eb3494ccccc5f6a6cf99532ab5b5bbbf9445f5afaa63
+python-cryptography-51.0.1-1.1-aarch64.pkg.tar.xz 2e1695d6fc206c3f37324053a0cf924b1f040ef7356740ddfea4fe6731eb1737
+python-pycparser-3.12-1-any.pkg.tar.xz 9007a087f9d559f05d2b58bc8b70f38e2bf0563c19401486dbc5d8a2d2cff697
+spandsp-3.1.2-1-aarch64.pkg.tar.xz 25033aa315856677641e1a880975cf49c4aaeff411f1dcf553500409303c0c97
+speakerguardd-v2-1.0.0alpha.2-42.1-aarch64.pkg.tar.xz d54b3e7edb0c19f1d44b7c051cc769bd7dbc22e1461876e51986ee0c84960464
+"
+case "$AV" in
+0) ;;
+1)
+    say "AV: Aurora PipeWire, speakerguardd v2, aurora-audio, UCM, camera setfile"
+    [ "$MIC_DSP" = 0 ] || { echo "AV=1: aurora-audio carries the J614 mic graph (both card ids); want MIC_DSP=0, not $MIC_DSP"; exit 1; }
+    [ -n "$(echo $AV_PKGS)" ] || { echo "AV=1: AV_PKGS is not pinned yet"; exit 1; }
+    files=""
+    for f in $(echo "$AV_PKGS" | awk 'NF {print $1}'); do
+        sha=$(echo "$AV_PKGS" | awk -v f="$f" '$1 == f {print $2}')
+        [ -f "/media/av/$f" ] || { echo "AV=1: /media/av/$f missing (host AV_DIR)"; exit 1; }
+        [ "$(sha256sum "/media/av/$f" | cut -d' ' -f1)" = "$sha" ] || { echo "sha256 mismatch: $f"; exit 1; }
+        files="$files /tmp/av/$f"
+    done
+    mkdir -p "$M/tmp/av"; cp /media/av/*.pkg.tar.* "$M/tmp/av/"
+    C pacman -U --noconfirm --noprogressbar $files
+    rm -rf "$M/tmp/av"
+    sed -i '/^\[options\]/a IgnorePkg = pipewire libpipewire alsa-card-profiles pipewire-alsa pipewire-audio pipewire-jack pipewire-pulse python-cryptography' "$M/etc/pacman.conf"
+    C pacman -Q v4l-utils >/dev/null || { echo "AV=1: v4l-utils missing (it comes with the lock)"; exit 1; }
+    [ -z "$(C pacman -T 'pipewire-speaker-graph>=3')" ] || { echo "AV=1: no pipewire-speaker-graph>=3"; exit 1; }
+    if C sh -c 'ldd /usr/bin/pipewire /usr/bin/wireplumber /usr/lib/libpipewire-0.3.so.0 /usr/lib/spa-0.2/*/*.so /usr/lib/pipewire-0.3/*.so /usr/lib/alsa-lib/*.so /usr/lib/libjack.so.0 /usr/lib/lv2/sgv2.lv2/libsgv2_lv2.so /usr/lib/speakerguardd-v2/speakerguardd /usr/bin/aurora-speaker-tuning /usr/lib/liblzfse.so /usr/lib/python3*/site-packages/cryptography/hazmat/bindings/_rust.abi3.so' | grep 'not found'; then
+        echo "AV=1: unresolved libraries"; exit 1
+    fi
+    C python -I -c 'from cryptography.hazmat.primitives.ciphers.aead import AESGCM; from cryptography.hazmat.primitives.asymmetric import ec' ||
+        { echo "AV=1: python-cryptography does not import"; exit 1; }
+    # aurora-speaker-upgrade.service must stay off: no unit file enables it, and nothing wants it.
+    C systemctl disable aurora-speaker-upgrade.service >/dev/null 2>&1 || true
+    [ "$(C systemctl is-enabled aurora-speaker-upgrade.service 2>/dev/null)" = disabled ] || { echo "AV=1: aurora-speaker-upgrade.service is enabled"; exit 1; }
+    [ -z "$(find "$M/etc/systemd" "$M/usr/lib/systemd" -path '*.wants/aurora-speaker-upgrade.service')" ] || { echo "AV=1: something wants aurora-speaker-upgrade.service"; exit 1; }
+    [ -L "$M/usr/lib/systemd/system/multi-user.target.wants/speakerguardd-v2.service" ] || { echo "AV=1: the speakerguardd-v2 package no longer enables its supervisor"; exit 1; }
+    install -D -m 0644 "$DT/wireplumber-wallace-av.conf" "$M/etc/wireplumber/wireplumber.conf.d/99-wallace-av.conf"
+    install -D -m 0644 /media/av/isp_2224_01XX.dat "$M/usr/lib/firmware/apple/isp_2224_01XX.dat"
+    (cd "$M/usr/lib/firmware" && sha256sum -c /media/av/isp.sha256 >/dev/null) || { echo "AV=1: camera setfile hash"; exit 1; }
+    bash /media/t6040-image-preflight.sh --root "$M" || { echo "root preflight failed after AV"; exit 1; }
+    say "AV: pipewire $(C pacman -Q pipewire | cut -d' ' -f2), $(C pacman -Q speakerguardd-v2), $(C pacman -Q aurora-audio), setfile $(cut -c1-16 /media/av/isp.sha256)"
+    ;;
+*) echo "AV=$AV: want 0 or 1"; exit 1 ;;
 esac
 say "cache disk: $(du -sh "$CACHE" | cut -f1)"
 sync

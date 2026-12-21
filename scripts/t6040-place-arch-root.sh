@@ -7,13 +7,16 @@
 #
 # The live wallace-root.img is attached READ-ONLY (locking=off: exFAT can't lock). Prints
 # the placed image's size, sha256 and host-key fingerprints for the record.
+#
+# DST_NAME=<name>.img places under another name instead and never replaces a file: it refuses an
+# existing destination before the convert and again at the final no-clobber rename.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/t6040-placement-guard.sh"
 L=${L:-/Volumes/linux}
 SRC=${SRC:-$HOME/vm/wallace-root-arch.qcow2}
-DST=$L/wallace-root-arch.img
+DST=$L/${DST_NAME:-wallace-root-arch.img}
 LIVE=$L/wallace-root.img
 HELPER=${HELPER:-$HOME/vm/wallace-root.qcow2}
 BUNDLE=${BUNDLE:-$L/wallace-bundle-2g-rwfi}
@@ -25,6 +28,8 @@ for f in "$SRC" "$HELPER" "$LIVE"; do [ -f "$f" ] || { echo "missing $f" >&2; ex
 pgrep -f qemu-system >/dev/null && { echo "stop the running VMs first" >&2; exit 1; }
 
 placement_guard "$L"
+[ -z "${DST_NAME:-}" ] || { case "$DST_NAME" in */*|.*|*[!A-Za-z0-9._-]*) false ;; *.img) [ ! -e "$DST" ] && [ ! -L "$DST" ] ;; *) false ;; esac; } ||
+    { echo "refusing: DST_NAME=$DST_NAME must be a new plain *.img name in $L" >&2; exit 1; }
 [ ! -L "$DST" ] && { [ ! -e "$DST" ] || [ -f "$DST" ]; } || { echo "refusing: invalid destination $DST" >&2; exit 1; }
 bytes=$(qemu-img info --output=json "$SRC" | python3 -c 'import json,sys; print(json.load(sys.stdin)["virtual-size"])')
 placement_space "$L" "$bytes"
@@ -73,6 +78,12 @@ tr -d '\r' < "$W/log" | grep -a -E '^(==|JOB_EXIT)' || true
 size=$(stat -f %z "$STAGE")
 sha=$(shasum -a 256 "$STAGE" | cut -d' ' -f1)
 placement_guard "$L"
-mv -f "$STAGE" "$DST"
+if [ -n "${DST_NAME:-}" ]; then
+    [ ! -e "$DST" ] && [ ! -L "$DST" ] || { echo "refusing: $DST appeared during the copy" >&2; exit 1; }
+    mv -n "$STAGE" "$DST"
+    [ ! -e "$STAGE" ] || { echo "rename to $DST did not happen" >&2; exit 1; }
+else
+    mv -f "$STAGE" "$DST"
+fi
 STAGE=
 echo "placed $DST: $size bytes, sha256 $sha"

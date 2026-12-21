@@ -6,15 +6,17 @@
  *   daily on 2026-11-08); MCC and DCP stay off (display on simpledrm);
  * - trackpad AFE reset through SMC key gp1c (CJ's exception):
  *   restores Aurora's apple,afe-smc, which the base overlay deletes.
- * SD and the NVMe always-on set come from Aurora's j614s.dts; &cpuidle stays disabled (Aurora's register-saving WFI
- * is the proven idle); nub_spmi_a1 stays disabled until the PD experiment (sn201202x.bind gate, 2012/305).
+ * SD and the NVMe always-on set come from Aurora's j614s.dts; nub_spmi_a1 stays disabled until USB host
+ * is enabled (sn201202x.bind gate).
+ * &cpuidle okay (tested on hardware first): on T6040 cpuidle-apple's two states are both cpu_do_idle(), the
+ * WFI the daily already idled in (no CYC_OVRD write); s2idle then takes tick_freeze/timekeeping_suspend.
  * Needs m1n1 1fca4b30 or later (dart-aop DAPF), else the AOP firmware faults (2003).
  */
 
 #include "t6040-j614s-wallace-p3.dts"
 
 / {
-	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily: Aurora ce759008 base, GPU, AOP jack, DCP off]";
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily: Aurora ce759008 base, GPU, AOP jack, DCP off, cpuidle]";
 
 	aliases {
 		pmp = &pmp;
@@ -32,3 +34,5 @@
 &mtp_hid {
 	apple,afe-smc = <&smc>;
 };
+
+&cpuidle { status = "okay"; };

@@ -20,6 +20,8 @@ if [ ! -d "$SRC" ]; then
     chmod 0700 "$SRC"
     echo "wallace-home-cj: created $SRC"
 fi
+# zsh-newuser-install fires when cj has no ~/.zshrc; the home may predate this file, so install it here.
+[ -e "$SRC/.zshrc" ] || install -o cj -g cj -m 0644 /usr/local/share/wallace/zshrc "$SRC/.zshrc"
 mkdir -p /home/user
 mountpoint -q /home/user || mount --bind "$SRC" /home/user
 if [ -s "$HASH" ]; then

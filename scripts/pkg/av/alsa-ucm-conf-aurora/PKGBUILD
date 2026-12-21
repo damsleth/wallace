@@ -1,0 +1,38 @@
+# Wallace (2026-12-21): alarm-aurora a808e7ae packages/alsa-ucm-conf-aurora; the git source is the same commit's
+# tarball, sha256 pinned (prepare() puts it where upstream's git checkout was).
+pkgname=alsa-ucm-conf-aurora
+pkgver=10.aurora2
+pkgrel=15
+pkgdesc='Aurora Apple Silicon ALSA profiles including J700'
+arch=('any')
+groups=('aurora-platform-apple-silicon')
+url='https://github.com/aurora-silicon/alsa-ucm-conf-asahi'
+license=('BSD-3-Clause')
+_commit=f2be3f4cffc2069a9416e00cb4ce574a5e0ec3f6
+depends=('alsa-ucm-conf')
+provides=("alsa-ucm-conf-asahi=$pkgver" "alsa-ucm-conf-asahi-aurora=$pkgver")
+conflicts=('alsa-ucm-conf-asahi' 'alsa-ucm-conf-asahi-aurora')
+replaces=('alsa-ucm-conf-asahi-aurora')
+source=("alsa-ucm-conf-asahi-$_commit.tar.gz::https://codeload.github.com/aurora-silicon/alsa-ucm-conf-asahi/tar.gz/$_commit")
+sha256sums=('1339853b21a02ee8c601fa67d7e4748aca3b4af1b57281250c24b43b5e5e772e')
+prepare() {
+  rm -rf ucm
+  mv "alsa-ucm-conf-asahi-$_commit" ucm
+}
+check() {
+  grep -qF "cset \"name='Speaker Playback Mux' 'Secondary'\"" \
+    ucm/ucm2/conf.d/macaudio/cs42l84/HiFi-jack.conf
+  grep -qF 'Comment "External Headphones"' \
+    ucm/ucm2/conf.d/macaudio/cs42l83/Headphones.conf
+  grep -qF 'Comment "External Headphones"' \
+    ucm/ucm2/conf.d/macaudio/cs42l84/Headphones.conf
+  grep -qF 'Comment "External Headphones"' \
+    ucm/ucm2/conf.d/macaudio/cs42l84/HiFi-jack.conf
+  test -s ucm/ucm2/conf.d/aop_audio/aop_audio.conf
+  test -s ucm/ucm2/conf.d/aop_audio/mic/HiFi.conf
+}
+package() {
+  install -d "$pkgdir/usr/share/alsa"
+  cp -a ucm/ucm2 "$pkgdir/usr/share/alsa/"
+  install -Dm644 ucm/LICENSE.asahi "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

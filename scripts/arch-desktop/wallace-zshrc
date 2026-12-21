@@ -1,0 +1,39 @@
+# Minimal interactive zsh config (2026-11-01). Read only by interactive shells. No aliases and no
+# output on purpose, so nothing here changes how scripts behave.
+
+# History, kept across terminals and reboots (the home is on the shared home image).
+HISTFILE=$HOME/.zsh_history
+HISTSIZE=5000
+SAVEHIST=5000
+setopt APPEND_HISTORY INC_APPEND_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE INTERACTIVE_COMMENTS
+
+# Completion; -i skips directories zsh considers insecure instead of asking.
+autoload -Uz compinit && compinit -i -d "$HOME/.zcompdump"
+zstyle ':completion:*' menu select
+
+# Prompt: user@host cwd, and a red # for root.
+PROMPT='%F{green}%n@%m%f %F{blue}%~%f %B%(!.%F{red}#%f.%%)%b '
+
+# Emacs-style line editing, and the keys the terminal sends (only bound when terminfo knows them).
+bindkey -e
+typeset -A _k=(
+    Home beginning-of-line  End end-of-line  Delete delete-char
+    Up history-beginning-search-backward  Down history-beginning-search-forward
+)
+for _n in ${(k)_k}; do
+    case $_n in
+        Home) _c=${terminfo[khome]} ;; End) _c=${terminfo[kend]} ;; Delete) _c=${terminfo[kdch1]} ;;
+        Up) _c=${terminfo[kcuu1]} ;; Down) _c=${terminfo[kcud1]} ;;
+    esac
+    [[ -n $_c ]] && bindkey -- "$_c" $_k[$_n]
+done
+unset _k _n _c
+
+# The codes above are the application-mode ones terminfo reports; the terminal only sends them while
+# keypad mode is on, so switch it on for the line editor and back off for programs.
+if (( ${+terminfo[smkx]} && ${+terminfo[rmkx]} )); then
+    zle-line-init() { echoti smkx }
+    zle-line-finish() { echoti rmkx }
+    zle -N zle-line-init
+    zle -N zle-line-finish
+fi

@@ -35,8 +35,9 @@ fi
 
 gunzip -c "$BUNDLE/Image.gz" > "$WORK/Image"
 cp "$GUEST" "$WORK/build.sh"
-# The Apple WiFi/BT firmware manifest (sha256 per file); guests copy the files from the helper root.
-cp "$ROOT/scripts/t6040-apple-firmware.sha256" "$WORK/apple-firmware.sha256"
+# The Apple WiFi/BT firmware manifest (sha256 per file); guests copy the files from the helper root. The camera
+# setfile line is not the helper root's: AV=1 below sends that file and its line separately.
+grep -v ' apple/isp_2224_01XX\.dat$' "$ROOT/scripts/t6040-apple-firmware.sha256" > "$WORK/apple-firmware.sha256"
 cp "$ROOT/scripts/t6040-regdb-package.sh" "$ROOT/scripts/t6040-regdb.sha256" "$WORK/"
 XFER="build.sh apple-firmware.sha256 t6040-regdb-package.sh t6040-regdb.sha256"
 # Wallace desktop files installed by the Arch root; harmless for the others.
@@ -60,10 +61,36 @@ MESA_AURORA_DIR=${MESA_AURORA_DIR:-$HOME/code/linux-build-out/pkg/mesa-aurora}
 if ls "$MESA_AURORA_DIR"/*.pkg.tar.xz >/dev/null 2>&1; then
     mkdir -p "$WORK/mesa-aurora"; cp "$MESA_AURORA_DIR"/*.pkg.tar.xz "$WORK/mesa-aurora/"; XFER="$XFER mesa-aurora"
 fi
+# MESA=aurora-edge (2026-12-18): the edge Mesa (aurora-wip 39a87856: mesa + vulkan-aurora) instead of the
+# guest's default. Only then is the mode file and the edge package dir sent, so a default build's transfer disk
+# is unchanged.
+if [ -n "${MESA:-}" ]; then
+    [ "$MESA" = aurora-edge ] || { echo "MESA=$MESA: the host only overrides to aurora-edge" >&2; exit 1; }
+    MESA_EDGE_DIR=${MESA_EDGE_DIR:-$HOME/code/linux-build-out/pkg/mesa-aurora-edge}
+    ls "$MESA_EDGE_DIR"/*.pkg.tar.xz >/dev/null 2>&1 || { echo "no packages in $MESA_EDGE_DIR" >&2; exit 1; }
+    mkdir -p "$WORK/mesa-aurora-edge"; cp "$MESA_EDGE_DIR"/*.pkg.tar.xz "$WORK/mesa-aurora-edge/"
+    echo "$MESA" > "$WORK/mesa.mode"; XFER="$XFER mesa-aurora-edge mesa.mode"
+fi
 # triforce-lv2 (+ its lv2 dependency) for a MIC_DSP=1 guest (5057); the guest checks their sha256.
 TRIFORCE_DIR=${TRIFORCE_DIR:-$HOME/code/linux-build-out/pkg/triforce-lv2}
 if ls "$TRIFORCE_DIR"/*.pkg.tar.* >/dev/null 2>&1; then
     mkdir -p "$WORK/triforce-lv2"; cp "$TRIFORCE_DIR"/*.pkg.tar.* "$WORK/triforce-lv2/"; XFER="$XFER triforce-lv2"
+fi
+# AV=1 (2026-12-21): speakers and camera userland. Sends the
+# pinned packages (Aurora PipeWire, speakerguardd v2, aurora-speaker-upgrade, aurora-audio, UCM, lzfse,
+# python-cryptography and its two repo dependencies; the guest checks every sha256) and the ISP setfile, which
+# is Apple data and never enters a repo: supply your own copy from your Mac's macOS. Without AV nothing is sent.
+if [ -n "${AV:-}" ]; then
+    [ "$AV" = 1 ] || { echo "AV=$AV: want 1 (or unset)" >&2; exit 1; }
+    AV_DIR=${AV_DIR:-$HOME/code/linux-build-out/pkg/av/ship}
+    ISP_SETFILE=${ISP_SETFILE:?AV=1 needs ISP_SETFILE=<your own copy of the camera setfile>}
+    ls "$AV_DIR"/*.pkg.tar.* >/dev/null 2>&1 || { echo "no packages in $AV_DIR" >&2; exit 1; }
+    mkdir -p "$WORK/av"; cp "$AV_DIR"/*.pkg.tar.* "$WORK/av/"
+    grep ' apple/isp_2224_01XX\.dat$' "$ROOT/scripts/t6040-apple-firmware.sha256" > "$WORK/av/isp.sha256"
+    cp "$ISP_SETFILE" "$WORK/av/isp_2224_01XX.dat"
+    [ "$(shasum -a 256 "$WORK/av/isp_2224_01XX.dat" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$WORK/av/isp.sha256")" ] ||
+        { echo "$ISP_SETFILE does not match the manifest's apple/isp_2224_01XX.dat line" >&2; exit 1; }
+    echo 1 > "$WORK/av.mode"; XFER="$XFER av av.mode"
 fi
 mkfile -n 32m "$WORK/xfer.raw"
 (cd "$WORK" && COPYFILE_DISABLE=1 tar cf - $XFER) | dd of="$WORK/xfer.raw" conv=notrunc 2>/dev/null

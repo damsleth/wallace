@@ -1,0 +1,36 @@
+pkgname=aurora-speaker-upgrade
+pkgver=0.1
+pkgrel=0.57
+pkgdesc='Move the speakers to speakerguardd v2 with the pinned macOS restore image'"'"'s tuning and this Mac'"'"'s calibration (Wallace: not enabled; run by hand)'
+arch=('any')
+groups=('aurora-platform-apple-silicon')
+url='https://github.com/aurora-silicon/speakerguardd/tree/v2/packaging/upgrade'
+license=('MIT')
+_commit=8fda6b077471fb1fe02e2220e36f876709d23da2
+makedepends=('make' 'python' 'python-cryptography')
+# Wallace (2026-12-21): alarm-aurora a808e7ae packages/aurora-speaker-upgrade with three changes: the git
+# source is the same commit's tarball (sha256 pinned), lzfse is a hard dependency (Wallace builds it in
+# scripts/pkg/av/lzfse; the restore image cannot be read without it), and no preset or install script.
+depends=('python' 'python-cryptography' 'util-linux' 'alsa-utils' 'systemd' 'lzfse')
+optdepends=('speakerguardd-v2: the protection it switches to')
+# Older v2 packages lack `verify --before-start`, which the switch calls.
+conflicts=('speakerguardd-v2<1.0.0alpha.2-42')
+# No install script and no preset: upstream enables aurora-speaker-upgrade.service at install. On Wallace
+# it downloads Apple's restore image and is run by hand, attended (run --adt FILE).
+source=("speakerguardd-$_commit.tar.gz::https://codeload.github.com/aurora-silicon/speakerguardd/tar.gz/$_commit")
+sha256sums=('9ea889e285ac668684fbcd3244af4f57461a6839b3ff9b4e312025e3cafda3a9')
+check() {
+  cd speakerguardd-$_commit
+  python3 -I -m unittest discover -s packaging/upgrade/tests
+}
+package() {
+  cd speakerguardd-$_commit
+  make -C packaging/upgrade install DESTDIR="$pkgdir" PREFIX=/usr UNITDIR=/usr/lib/systemd/system V2UNIT=speakerguardd-v2.service
+  # speakerguardd-v2 installs its helpers in /usr/lib/speakerguardd-v2 on Arch
+  # (Fedora: /usr/libexec/speakerguardd-v2); without this the tool reports v2
+  # as not installed and never switches.
+  local up="$pkgdir/usr/lib/aurora-speaker-upgrade/aurora_speaker_upgrade/upgrade.py"
+  sed -i 's#^LIBEXEC = ("/usr/libexec/speakerguardd-v2",#LIBEXEC = ("/usr/lib/speakerguardd-v2", "/usr/libexec/speakerguardd-v2",#' "$up"
+  grep -q '^LIBEXEC = ("/usr/lib/speakerguardd-v2",' "$up"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -59,7 +59,9 @@ Three independent layers, because each covers a different consumer:
   when installed and niri when installed; the Arch root build runs it on the finished
   root and fails on any FAIL.
 
-Prefer the `nb_NO` locale as well.
+Only the keyboard is Norwegian; the OS language is English (decided 2026-12-21): `LANG=en_US.UTF-8`,
+`LC_TIME=en_DK.UTF-8` (ISO 8601, 24 h). The time zone defaults to UTC; set your own. The root build scripts here still
+write `LANG=nb_NO.UTF-8` until that change lands.
 
 **Mac Norwegian in the NVMe root (CJ, 2026-11-05).** The layout follows the
 MacBook's key legends (`@` next to Return, `|` on Option+7, `[`/`{` on
@@ -168,6 +170,24 @@ An image that mounts an internal-SSD partition read/write must:
 A crash or hard reset can lose recent writes. **Not yet checked by
 `t6040-image-preflight.sh`.**
 
+### 8. Desktop roots carry Aurora's Mesa (added 2026-12-17)
+
+The GPU's kernel DRM name is `aurora`; stock Arch Mesa cannot drive it and falls back to llvmpipe. An Arch root
+for the GPU is built with `MESA=aurora` (the guest script's default since 2026-12-17): the pinned
+`mesa 1:26.3.0_devel.20261108.g8ac88a26-1` and `vulkan-asahi` in `/usr`, `IgnorePkg = mesa vulkan-asahi llvm-libs` so
+a `pacman -Syu` cannot pull stock Mesa or a `llvm-libs` that breaks `libgallium`. **Enforced** by
+`scripts/t6040-build-root.arch.guest.sh`: the build fails unless the package sha256s match and `aurora_dri.so`,
+`asahi_dri.so`, `apple_dri.so` (the DCP card, through kmsro) and `asahi_icd.json` are installed.
+
+The edge root for the edge kernel (2026-12-18) is built with the host env `MESA=aurora-edge`: Mesa `aurora-wip`
+`39a87856` as `mesa` + `vulkan-aurora` `1:27.0.0_devel.20261217.g39a87856-1` (upstream renamed asahi to aurora:
+`libvulkan_aurora.so`, `aurora_icd.json`), `IgnorePkg = mesa vulkan-aurora llvm-libs`. **Enforced** the same way, plus
+`aurora_icd.json` and `libvulkan_aurora.so` and an `ldd` with nothing missing (the packages were built against LLVM
+23.1.7 and run on the lock's 23.1.4). This Mesa 27 development stack (Vulkan 1.4) has been verified on hardware with
+niri at 3024x1890 @ 120 Hz and a spinning Vulkan cube. Optional audio/video packages (`AV=1`)
+come from `scripts/pkg/av/`. With them, and a kernel branch not published here yet, the internal speakers have played
+protected noise bursts; they are not enabled by default.
+
 ## Maintenance rule
 
 **Every error, quirk, one-off, or surprise hit during a build goes in the section
@@ -213,6 +233,15 @@ understood.
 
 ### Container, apt, and compiling
 
+- **ALARM Mesa rebuilds cannot pin their toolchain** (2026-12-18). The makedepends (`llvm`, `clang`, `libclc`) come
+  from today's ALARM repos, which keep no old versions: the 23.1.4 set behind `8ac88a26` was gone (23.1.7 served).
+  Build anyway, keep the root's lock `llvm-libs`, and require `ldd`/`ldd -r` clean in the root (`MESA=aurora-edge`
+  does). llvmpipe's renderer string shows the *build* LLVM version (`MESA_LLVM_VERSION_STRING`), not the loaded one.
+- **Editing a PKGBUILD after the build breaks the record**: each package's `.BUILDINFO` carries
+  `pkgbuild_sha256sum`. Commit exactly the PKGBUILD that was built (even a comment changes the hash).
+- **`qemu-img: command not found` over non-interactive ssh to macOS**: non-interactive ssh has no `/opt/homebrew/bin` in
+  `PATH`. Prefix `export PATH=/opt/homebrew/bin:$PATH` before `t6040-build-root.sh` or the place script.
+
 - **`deb-src` lives in `/etc/apt/sources.list.d/debian.sources`** on bookworm
   (deb822 format), not `sources.list`. Enable with
   `sed -i 's/^Types: deb$/Types: deb deb-src/'`.
@@ -257,6 +286,14 @@ understood.
   a non-tag ref, as in 3021.
   For an incremental merge, check that the merge base is the prior stable parent and that no shallow boundary
   cuts the stable interval. Count real conflicts against that base before resolving them.
+- **Build host (2026-12-17).** Full kernel builds run on the M1 or on the M4's macOS (Docker Desktop, 4.5 min for
+  a full Wallace 7.3 build on 2026-11-11), not on BUILDHOST (43 min on 2 vCPUs). A twin still needs two clean builds.
+- **DTB-only change → no kernel build.** When the kernel is unchanged, rebuild the DTBs
+  from the pinned tree (`make ARCH=arm64 apple/<name>.dtb`), first prove the previous DTS set reproduces the previous
+  DTBs byte for byte, then repack the object around the staged Image and verify it with `--strict`.
+- **Mesa package names with an epoch cannot live on exFAT.** `mesa-1:26.3.0…` loses its `:` on the `linux` partition.
+  The root build reads the exact names from `~/code/linux-build-out/pkg/mesa-aurora/` on the M4's APFS; the exFAT
+  copies are matched by hash only.
 - **`make olddefconfig` demotes/drops a `=y` symbol a later block re-disables,
   so config that must survive it is re-applied *after* olddefconfig** and then
   hard-asserted (`WIFI_ASSERT_AFTER_OLDDEFCONFIG`, `SD_GL9755_ASSERT_*`, and

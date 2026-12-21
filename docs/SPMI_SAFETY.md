@@ -286,6 +286,13 @@ recovery failure. The transient remains unattributed; every later SPMI
 experiment still requires a fresh healthy proxy check and normal recovery
 gate.
 
+## Right-port USB host (2026-12-21)
+
+The right-hand port (`hpm2`) has run as a USB 3 host with VBUS from the Mac, with one bus-powered memory stick, on a
+kernel that is not published here yet. The PD driver was bound by hand. Once it is bound, the port controller takes the
+source role on its own toward whatever is plugged in. Chargers, docks, powered hubs, other hosts and Thunderbolt devices
+are untested: do not attach them. The left ports and `nub_spmi_a0` stay off.
+
 ## Current implementation lead
 
 upstream `tps6598x-spmi` branch at

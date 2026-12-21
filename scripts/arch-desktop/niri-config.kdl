@@ -24,7 +24,7 @@ input {
 // The internal panel under DCP (6007). On simpledrm or in QEMU the output has another
 // name and niri uses its preferred mode; a mode that does not match exactly falls back to it.
 output "eDP-1" {
-    mode "3024x1964@120.000"
+    mode "3024x1890"
     scale 2
 }
 

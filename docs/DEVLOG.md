@@ -84,6 +84,14 @@ Rules:
     boot. Exact commands in [RUNBOOK.md](RUNBOOK.md) §2. kisd also panicked once
     (`bytes.rs split_to out of bounds`) and had to be restarted.
 
+12. **The console reader dies silently (2026-12-17).** In every boot of
+    several test sessions, kisd or the `cat` reader died, sometimes
+    during an idle Linux session, and once the Debug USB device left the M1's
+    USB tree. A no-argument `t6040-debugusb-console.sh` re-attaches under a
+    running Linux. Before every reboot or other step that needs the console,
+    write a marker to `/dev/kmsg` and wait for it in the log
+    (`rig-wait.sh`); one boot lost its teardown log because nobody checked.
+
 An empty ttydc0 transcript is not proof of a kernel hang. Reattach kisd,
 confirm the proxy or a known console control, and preserve the first complete
 transcript before reboot.
@@ -126,6 +134,22 @@ the discipline around them.
   container. Pass container scripts as a file (as
   `scripts/t6040-build-nvmeroot-image.sh` does).
 - **Daily kernels are built with `NO_KVM=1` (5007).** See "Core boot".
+- **Kernel unchanged means no rebuild (2026-12-17).** For a DTB-only change,
+  rebuild the DTBs from the pinned tree, check that the old DTS set
+  reproduces the old DTBs byte for byte, and repack the object around the
+  staged Image. A full kernel build would only re-prove an identical Image.
+- **Build hosts (2026-12-17).** A full Wallace 7.3 kernel build took 43
+  minutes on BUILDHOST's 2 vCPUs and 4.5 minutes on the M4's macOS under Docker
+  Desktop (2026-11-11). Full kernel builds run on the M1, or on the M4 when it
+  is in macOS; not on BUILDHOST.
+- **exFAT cannot store `:` in a file name.** Arch package files with an epoch
+  (`mesa-1:26.3.0…`) lose their name on the `linux` partition, so the copies
+  there are picked by hash. The root build needs the exact names, so its input
+  is `~/code/linux-build-out/pkg/mesa-aurora/` on the M4's APFS.
+- **`t6040-place-arch-root.sh` overwrites, it does not rotate.** It ends with
+  `mv -f` onto `wallace-root-arch.img`. Rename the current root first (as
+  `wallace-root-arch.<sha8>.img`) and keep any older
+  root that a staged boot object still selects.
 
 ## Durable bring-up results
 
@@ -189,6 +213,39 @@ the discipline around them.
 
 - simpledrm and fbcon use the framebuffer handed off by m1n1.
 - Xorg’s modesetting driver works without accelerated graphics.
+- **Internal DCP on Wallace 7.3 (2026-12-17).** apple-drm (`card1`)
+  drives eDP-1 at 3024x1890; the panel's 3024x1964 is not a listed mode, and a
+  `video=` size that is not listed falls back silently. Modes at 120, 60,
+  59.94, 50, 48 and 47.95 Hz. `fb0/blank` reads `4` with the panel lit, so its
+  value says nothing. J614s uses the classic IOMFB template, not
+  `iomfb_m4`/`iomfb_v26_6`.
+- **apple-drm has no cursor plane, no vblank and no DIRTYFB hook** (by design,
+  as in Asahi). X therefore draws a software cursor into the front buffer: the
+  pointer lags and flashes, worse without glamor. A
+  compositor renders the pointer into its flipped frame, so niri is the fix
+  path; a cursor-plane carry would make every move a blocking DCP swap.
+- **Wayland (niri) on internal DCP + G16S (2026-12-17 to 2026-12-21).** `niri`
+  runs GPU-accelerated on the internal panel at 3024x1890 and 120 Hz with a
+  smooth pointer, avoiding Xorg's software-cursor lag. On the rebased edge
+  stack with Aurora's Mesa 27 development build (`vulkan-aurora`, Vulkan 1.4),
+  an 18 GiB GPU memory ladder passed and a spinning Vulkan cube rendered on
+  screen. Vulkan CTS subsets ran without failures, except two crashes in one
+  cooperative-matrix group and one `info` failure on an extension the CTS
+  does not know.
+- **HDMI output works (2026-12-21).** The built-in HDMI port drove one
+  3440x1440 ultrawide monitor at 60 Hz (59.97) as an extended niri desktop
+  beside the internal panel at 120 Hz. Unplug and replug returns to the same
+  mode. The route is `dcpext0` through the crossbar and `atcphy3` to the
+  board's DisplayPort-to-HDMI converter. It is armed by hand and cannot be
+  disarmed without a reboot, and a boot object with it must not suspend. Only
+  the 128-byte base EDID block reaches userspace. Untested: HDMI audio, 4K,
+  other monitors, booting with the cable in, lid closed, long use and USB-C
+  displays. The kernel, m1n1 and device-tree changes are not published here
+  yet.
+- **Stock Mesa cannot drive the GPU.** The kernel's DRM name is `aurora`;
+  only Aurora's Mesa maps it (and needs `apple_dri.so` for the DCP card, via
+  kmsro). With stock Mesa 26.2.6 glamor refuses llvmpipe. With Aurora Mesa,
+  glamor runs on G16S and the DCP scans out the PRIME buffer.
 - The first Xorg failures were missing `CONFIG_UNIX` and a missing udev
   runtime, not a simpledrm limitation.
 - Internal keyboard registration required a DockChannel HID type assignment.
@@ -443,7 +500,7 @@ the discipline around them.
   first `open()`. A second open does not re-upload and stays healthy.
 - The earlier “firmware upload crashes the machine” attribution is withdrawn.
 - The finger test PASSED 2026-08-19 (touch + haptic click); ticket 230 closed.
-  Remaining is daily-image integration (ticket 301, see docs/archive/NEXT_STEPS-history-2026-11.md §5).
+  Remaining is daily-image integration (301).
 
 ### USB and Type-C
 
@@ -476,8 +533,8 @@ the discipline around them.
   enumeration (or the stick left the port; unresolved until CJ looks).
 - The tps6598x SPMI transport (231) passed exact-source review 2026-08-18; a
   draft hpm2-only connector DT exists. CJ signed off the SPMI envelope
-  2026-08-19 (see `SPMI_SAFETY.md` Entry 1); the attended PD/VBUS run is staged
-  (305, see docs/archive/NEXT_STEPS-history-2026-11.md §6).
+  2026-08-19 (see `SPMI_SAFETY.md` Entry 1); the attended PD/VBUS run was staged
+  (305).
 - Ticket 305 runs 1--4 did **not** touch the real a1 controller. The fixture
   copied `/arm-io/nub-spmi-a1`'s raw child-bus address `0x309198000` into
   Linux `/soc`, whose `ranges;` is identity. The captured ADT maps `/arm-io`
@@ -503,6 +560,32 @@ the discipline around them.
   0x0c, matching m1n1) and fails closed. Review PASS-with-notes
   (review);
   hardware proof is pending. VBUS is still not proven.
+- **USB 3 host works on the right-hand port (2026-12-21), which supersedes the
+  VBUS gaps above.** On the Aurora edge kernel, one bus-powered USB 3 stick
+  attached in 3 s at 5 Gbps with VBUS from the Mac; 64 MiB were written and
+  read back with equal hashes, 256 MiB were read, and 5 of 5 unplug/replug
+  cycles re-enumerated in both plug orientations. The port is brought up by
+  hand per boot: the PHY, dwc3 and `sn201202x` modules are loaded, then the PD
+  driver is bound. Untested: USB 2 devices, hubs, docks, HID, the left ports,
+  suspend with a device and long transfers. These kernel and device-tree
+  changes are not published here yet.
+- `vconn_source` reads `yes` with a plain stick attached. It is the source-side
+  default, not proof of a powered cable or accessory: check the Type-C
+  connection state (no Ra) instead.
+
+### Audio and speakers
+
+- **First protected speaker sound (2026-12-21).** The internal speakers played
+  8-second pink-noise bursts at six levels through PipeWire and speakerguardd
+  v2, with the amps capped at -30 dB. No amp faults and no amp interrupts; the
+  amps were released 5-6 s after each burst. The loudest step was heard clean
+  from 6-7 m in a quiet room.
+- Untested: music and speech, bass, long playback, speaker temperature under
+  load and any level above the cap. The speakers are off by default on every
+  root.
+- The userland is in `scripts/pkg/av/`. The kernel changes it needs (the J614
+  speaker interface and the -30 dB ceiling) and the m1n1 change that hands over
+  the amp configuration are not published here yet.
 
 ## October upstream operating knowledge
 
@@ -524,6 +607,8 @@ Wallace hardware results. Offline integration/tracing plans are 6002/6003.
   internal panel TCON on `spi4`, not the HDMI converter; `pcon0` is programmed by the DCP firmware over DPCD, so no
   host converter driver is expected (inferred). Rule 2e still holds both PMP target assumptions
   (`historical records`).
+  **Confirmed on hardware (2026-12-21):** the built-in HDMI port is `dcpext0`, and it drives a monitor without a host
+  converter driver. See "Display and keyboard".
 - The October 8 upstream-style HID DT failed wakeup; a rebased older
   `t604x-old-dchid-working` branch worked. Preserve proven v2 input behavior.
 - m1n1 WFI bootargs fix 689 and chainload repair 719 are merged. Refresh paired
@@ -773,6 +858,13 @@ Do not repeat these without new evidence:
 - **KVM cannot run on this M4**, not just "is off": the kernel runs at EL1 because EL2 is locked (5007, AIC carry
   `21d80781`). So muvm/FEX for x86 apps is impossible.
 
+- **`wc -c` pads its count with spaces on macOS.** `rig-wait.sh --from "$(wc -c < log)"`
+  fails its number check. Strip it (`wc -c < log | tr -d ' '`) or chain from the
+  `offset=` that the previous `rig-wait.sh` printed (2026-12-17).
+- **`t6040-proxy-alive.py` needs the m1n1 venv python** (`~/code/m1n1/venv/bin/python`).
+  The system `python3` cannot import the proxyclient; it now says so instead of
+  failing silently, but the earlier symptom was a silent `timeout` with a 0-byte log.
+
 ## Milestone chronology
 
 | Date | Result |
@@ -803,5 +895,8 @@ Do not repeat these without new evidence:
 | 2026-11-05/06 | **2g-rwfi enrolled as the daily** (CJ). Userland is now authored in a QEMU copy of the root under macOS on the M4 and persisted into `scripts/t6040-build-nvmeroot-image.sh` (Norwegian Mac layout, i3, spice-vdagent). Ticket queue cleaned (120 → 26 active). Built, not run: Aurora GPU fast-die 110/80 object (6006), AOP headphone-jack object (2003), internal-DCP object (5043), the RX-rearm twin (5013) and the re-park cpu_die twin (5040) of 2g-rwfi. The NVMe dead-controller UAF (227) was already fixed by upstream fwabi series |
 | 2026-11-07 | **First bare-metal Arch boot** (chainloaded, systemd, 14 CPUs, clean reboot). The proxy window ran s2idle (functional, saves nothing), the internal display under Linux (DCP 3024x1964@120, 6007) and Aurora fast-die caps (6006) |
 | 2026-11-08 | **Wallace 7.3 becomes the daily line** (Aurora `ce759008` + carries, CJ). AOP jack audio passes with m1n1 programming dart-aop itself (2003). The first 7.3 daily object, **w1** `790aa23f`, passes its rig window (2015): 14 CPUs on WFI, GPU + PMP, `gp1c` AFE reset, 4.07 W idle; CJ checks the keyboard, trackpad, haptics and layout by hand. The Aurora s2idle review says NO-GO on w1 until the pmp-gfx hold (2019). G16 Mesa built as Arch packages (5049). The Arch desktop batch (niri, PipeWire, bluez, NetworkManager) is written for the next root. SMC exceptions are recorded for `gp1c` and the charge limit |
+| 2026-12-17 | **First GPU-accelerated desktop and Wayland (niri) first light on J614s.** G16S renders OpenGL ES and Vulkan with Aurora Mesa; internal DCP drives 3024x1890 at 120 Hz and 60 Hz with 20 clean DPMS cycles; Xorg + i3 runs with glamor (`glxgears` about 1150 FPS, software-cursor lag); `niri` (Wayland) runs on the internal DCP with G16S and a smooth pointer; Vulkan CTS subsets and GPU memory ladder pass |
+| 2026-12-20 | **Rebased edge kernel and Mesa 27 (Vulkan 1.4) verified.** After disabling `APPLE_ADT_SYSFS` (which faulted on a read-only firmware ADT window), the rebased edge kernel boots cleanly; Vulkan 1.4 on the Mesa 27 development build (`vulkan-aurora`) passes an 18 GiB memory ladder and the CTS subsets, except two crashes in one cooperative-matrix group |
+| 2026-12-21 | **Wayland desktop, speakers, USB 3 host and HDMI on the edge kernel.** `niri` at 3024x1890 @ 120 Hz with a spinning Vulkan cube (`vkcube`) on screen. The internal speakers play protected noise bursts at six levels, amps capped at -30 dB (music untested, off by default). A USB 3 stick reads and writes at 5 Gbps on the right-hand port, 5 of 5 replugs. The HDMI port drives a 3440x1440 monitor at 60 Hz as an extended desktop. USB and HDMI are switched on by hand per boot. Suspend is prepared but not run on this line; camera, hardware video decode, the fingerprint reader and thermal policy are not working or not enabled |
 
 Detailed transcripts, hashes, retractions, and per-experiment stop conditions remain in Git history.

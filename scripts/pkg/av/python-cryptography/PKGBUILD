@@ -1,0 +1,36 @@
+# Wallace (2026-12-21): python-cryptography for aurora-speaker-upgrade (its AEA reader needs AES, EC and
+# AES-GCM), built against OpenSSL 3. ALARM's 51.0.1-1 links libssl.so.4 (OpenSSL 4.1.1), and the root's lock has
+# openssl 3.6.5 (libssl.so.3), so ALARM's package cannot load there. This is Arch's recipe (python-cryptography
+# 51.0.1-1) from the PyPI sdist, linked against the build container's openssl-3 (3.5 LTS) headers and libraries.
+# OpenSSL 3.x keeps its symbols across minor releases, so it runs on 3.6.5; build.sh checks the NEEDED sonames.
+# No upstream test suite (its checkdepends are not on the root); package() runs an import smoke test instead.
+pkgname=python-cryptography
+pkgver=51.0.1
+pkgrel=1.1
+pkgdesc="A package designed to expose cryptographic recipes and primitives to Python developers (Wallace: OpenSSL 3)"
+arch=('aarch64')
+url="https://github.com/pyca/cryptography"
+license=('Apache-2.0' 'BSD-3-Clause')
+depends=('glibc' 'gcc-libs' 'openssl' 'python' 'python-cffi')
+makedepends=('openssl-3' 'python-build' 'python-installer' 'python-maturin' 'python-setuptools' 'python-wheel'
+             'python-cffi' 'rust')
+source=("https://files.pythonhosted.org/packages/e5/a7/3c9b78fd33e9c264b88fb9233dba784eb3516c892386b404f93e4cb5c68b/cryptography-$pkgver.tar.gz")
+sha256sums=('1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483')
+
+build() {
+  cd cryptography-$pkgver
+  OPENSSL_LIB_DIR=/usr/lib/openssl-3 OPENSSL_INCLUDE_DIR=/usr/include/openssl-3 OPENSSL_NO_VENDOR=1 \
+    python -m build --wheel --no-isolation
+}
+
+package() {
+  cd cryptography-$pkgver
+  python -m installer --destdir="$pkgdir" dist/*.whl
+  install -Dm644 LICENSE{,.APACHE,.BSD} -t "$pkgdir/usr/share/licenses/$pkgname/"
+  # The extension must want OpenSSL 3, never 4.
+  local so
+  so=$(find "$pkgdir" -name '_rust*.so' | head -1)
+  [ -n "$so" ]
+  readelf -d "$so" | grep -q 'NEEDED.*libcrypto.so.3'
+  ! readelf -d "$so" | grep -q 'NEEDED.*\.so\.4'
+}

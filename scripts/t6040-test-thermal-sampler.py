@@ -10,6 +10,24 @@ import tempfile
 import time
 from pathlib import Path
 
+
+def alive(pid, grace=3.0):
+    """True if pid still runs after grace s. Zombies count as gone (Linux leaves reparented ones briefly)."""
+    deadline = time.monotonic() + grace
+    while True:
+        try:
+            os.kill(pid, 0)
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except ProcessLookupError:
+            return False
+        except OSError:  # macOS has no /proc
+            state = "?"
+        if state == "Z":
+            return False
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.05)
+
 SCRIPT = Path(__file__).with_name("t6040-thermal-sampler.sh").resolve()
 DIES = (["CPU Die Max"] + [f"E-cluster Tex{i}" for i in range(4)]
         + [f"P-cluster Tpx{i}" for i in "01234589ABCD"]
@@ -54,11 +72,8 @@ def main():
             for line in text.splitlines():
                 if line.startswith("LOAD pids="):
                     for pid in line.split("=", 1)[1].split():
-                        try:
-                            os.kill(int(pid), 0)
-                        except ProcessLookupError:
-                            continue
-                        raise AssertionError(f"child {pid} survived sampler")
+                        if alive(int(pid)):
+                            raise AssertionError(f"child {pid} survived sampler")
             return text
 
         def reset():
@@ -138,11 +153,7 @@ def main():
         assert gpu_pid.exists(), "GPU fixture did not start"
         files["GPU Tg0Y"].write_text("100000\n")
         result(p, 3, "die 100000")
-        try:
-            os.kill(int(gpu_pid.read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
+        if alive(int(gpu_pid.read_text())):
             raise AssertionError("GPU workload survived thermal stop")
         reset()
         result(start(10, 1, ("--", "bash", "-c", "exit 0")), -signal.SIGKILL, "load process stopped")
@@ -156,14 +167,7 @@ def main():
         assert gpu_pid.exists(), "GPU fixture did not start"
         p.kill()
         p.communicate(timeout=10)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                os.kill(int(gpu_pid.read_text()), 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.05)
-        else:
+        if alive(int(gpu_pid.read_text()), grace=5):
             raise AssertionError("GPU workload survived sampler loss")
         reset()
         gpu_pid.unlink()
@@ -176,11 +180,7 @@ def main():
         p.send_signal(signal.SIGSTOP)
         files["GPU Tg04"].write_text("100000\n")
         result(p, -signal.SIGKILL, "safety sample stale")
-        try:
-            os.kill(int(gpu_pid.read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
+        if alive(int(gpu_pid.read_text())):
             raise AssertionError("GPU survived stale monitoring")
         reset()
         gpu_pid.unlink()
@@ -193,11 +193,7 @@ def main():
             time.sleep(0.02)
         assert gpu_pid.exists()
         result(p, -signal.SIGKILL, "load process stopped")
-        try:
-            os.kill(int(gpu_pid.read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
+        if alive(int(gpu_pid.read_text())):
             raise AssertionError("GPU descendant survived foreground exit")
         reset()
         gpu_pid.unlink()
@@ -212,11 +208,7 @@ def main():
         os.kill(int(group_leader), signal.SIGKILL)
         try:
             result(p, -signal.SIGKILL, 'load process stopped')
-            try:
-                os.kill(workload, 0)
-            except ProcessLookupError:
-                pass
-            else:
+            if alive(workload):
                 raise AssertionError('GPU workload survived its group supervisor')
         finally:
             try:
@@ -234,11 +226,7 @@ def main():
         watchdog_line = next(line for line in out.read_text().splitlines() if line.startswith('WATCHDOG pid='))
         os.kill(int(watchdog_line.split('=')[1]), signal.SIGSTOP)
         result(p, 3, 'thermal watchdog unavailable')
-        try:
-            os.kill(int(gpu_pid.read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
+        if alive(int(gpu_pid.read_text())):
             raise AssertionError('GPU survived watchdog freeze')
         reset()
         gpu_pid.unlink()
@@ -251,11 +239,7 @@ def main():
         watchdog_line = next(line for line in out.read_text().splitlines() if line.startswith('WATCHDOG pid='))
         os.kill(int(watchdog_line.split('=')[1]), signal.SIGKILL)
         result(p, 3, 'thermal watchdog unavailable')
-        try:
-            os.kill(int(gpu_pid.read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
+        if alive(int(gpu_pid.read_text())):
             raise AssertionError('GPU survived watchdog loss')
         reset()
         python_sys.dont_write_bytecode = True

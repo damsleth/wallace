@@ -1,0 +1,8 @@
+#version 450
+// One load (never a store) through a buffer device address the host freed.
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x = 1) in;
+layout(buffer_reference, std430) readonly buffer R { uint w[]; };
+layout(std430, set = 0, binding = 0) buffer B { uint w[]; } b;
+layout(push_constant) uniform P { R target; } p;
+void main() { b.w[0] = p.target.w[0]; }
