@@ -29,8 +29,9 @@ Tags as in the rest of the repo: **C** = seen in a log or in code, **I** = infer
   GPU, NVMe controller and display coprocessor, puts PCIe links in L2 and lets
   the always-on side keep DRAM in self-refresh. That is a much deeper state than ours, so expect macOS sleep to be far
   below 3.3 W, but the gap is unmeasured.
-- **Today in practice:** closing the lid does **not** suspend (sleep is masked in the root). Shut down before you bag
-  the machine. At ~3.3 W a frozen night of 8 hours would cost about 44 % of the battery; awake with the lid shut
+- **Today in practice:** on the kernels published here, closing the lid does **not** suspend (sleep is masked in the
+  root). A newer lab kernel sleeps (2026-12-22), but its power use is unmeasured. Shut down before you bag the machine. At ~3.3 W
+  a frozen night of 8 hours would cost about 44 % of the battery; awake with the lid shut
   (3.66 W) about 49 %. Today a freeze saves little.
 
 ## 2. How we measure power, and how far to trust each method
@@ -245,8 +246,8 @@ Other tickets on the way to a sleep CJ can use daily:
 - **2021** (SMC power sensors): `BAAC` was measured on w4 during 2023. Still open: part B, whether `PDTR` meters
   the DebugUSB cable, and part A, `PSTR` against macOS `powermetrics`. A DC-in energy accumulator is not known.
 - **2022**: the monotonic/watchdog fix, required before sleep is unmasked. The cpuidle change fixed it on w4 (2023 cycle 1).
-- **2016 item 4**: s2idle aborts while `sn201202x` (the USB-PD chip on hpm2) is bound, because SLEEP is refused; its
-  suspend must skip SLEEP and return 0 **before any s2idle daily** that carries USB.
+- **2016 item 4**: s2idle aborts while `sn201202x` (the USB-PD chip on hpm2) is bound, because SLEEP is refused. A lab
+  kernel that allows it slept with the port empty (2026-12-22); it is not published here yet.
 - **5060**: the suspend plan lists candidate experiments. Use `BAAC` for frozen power and check the counter units
   for the selected kernel. A longer mid-charge freeze needs its own ticket gates and review.
 - **6008**: stage A answered it on w4: idle cores and clusters are hardware-gated under our WFI, except `PCPM0`.
@@ -254,7 +255,8 @@ Other tickets on the way to a sleep CJ can use daily:
 
 ## 8. Practical: what this means today
 
-- **Lid close does not suspend.** The Arch root makes logind ignore the lid and sleep keys and masks the sleep targets
+- **Lid close does not suspend** on the kernels published here. The Arch root makes logind ignore the lid and sleep keys and masks
+  the sleep targets
   (see 3a-SAFETY). A closed, bagged M4 stays awake: shut it down first.
 - **Manual s2idle (`echo freeze`) requires an approved attended ticket and its exact-object review.** The current
   w2/w4 exceptions and the prohibition for w1 are in NEXT_STEPS.md 3a-SAFETY. Wake it with a short

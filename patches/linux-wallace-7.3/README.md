@@ -23,6 +23,7 @@ These carries are the 7.3 daily line. Some features that work in the lab need ch
 From a newer branch, based on Aurora's `aurora-edge-20261217-1238` tag:
 
 - internal speakers (the J614 speaker-protection interface and its -30 dB ceiling);
+- camera, hardware video decoding, sleep and thermal policy, and headphone playback, which has only been tested there;
 - USB 3 host on the right-hand port;
 - HDMI output (it also needs an m1n1 change).
 

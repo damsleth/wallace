@@ -289,7 +289,7 @@ gate.
 ## Right-port USB host (2026-12-21)
 
 The right-hand port (`hpm2`) has run as a USB 3 host with VBUS from the Mac, with one bus-powered memory stick, on a
-kernel that is not published here yet. The PD driver was bound by hand. Once it is bound, the port controller takes the
+kernel that is not published here yet, where the PD driver now binds at every boot. Once it is bound, the port controller takes the
 source role on its own toward whatever is plugged in. Chargers, docks, powered hubs, other hosts and Thunderbolt devices
 are untested: do not attach them. The left ports and `nub_spmi_a0` stay off.
 

@@ -15,26 +15,30 @@ Mac that starts the M4 over a debug cable.
 
 ## Status
 
-As of 2026-12-21, a GPU-accelerated desktop (niri) runs on the internal display and an external HDMI monitor.
+As of 2026-12-22, the lab machine starts from its internal SSD to a graphical login and a GPU-accelerated desktop (niri), on the
+internal display and an external HDMI monitor. A second Mac still has to start it.
 
-Speakers, USB, HDMI and the native 120 Hz display driver run on a newer development kernel that is **not published here yet**.
-The patches in this repository boot the machine, bring up the GPU and show the screen through the boot framebuffer.
+The table describes that machine. Speakers, headphones, USB, HDMI, sleep, camera, video decoding, thermal policy and the native
+120 Hz display driver run on newer kernels that are **not published here yet**. The patches in this repository boot the machine,
+bring up the GPU and show the screen through the boot framebuffer.
 
 | Component | Status |
 |---|---|
-| Boot and CPU | 14 CPUs, about 3.7 W at idle on battery. |
+| Boot and CPU | 3.4 s from kernel start to a running system; 14 CPUs. About 3.7 W at idle on battery, on an older kernel. |
 | Internal SSD | Persistent Arch root on NVMe. Power-cut durability is unverified. |
 | Keyboard and trackpad | Keyboard, touch and haptics work. Laptop function keys are open. |
 | Wi-Fi and Bluetooth | Wi-Fi works; the Bluetooth controller is up, devices untested. |
 | GPU | OpenGL ES and Vulkan 1.4 work; conformance subsets and long runs passed, except a crash in one Vulkan test group. |
 | Display | Internal panel at 120 and 60 Hz; HDMI at 3440x1440@60 with replug. USB-C displays untested. |
-| Speakers | Test sounds play cleanly at a capped level. Music untested; off by default. |
-| Headphone jack, microphones | The sound cards register; untested. |
-| USB | USB 3 stick on the right-hand port. USB 2 devices, hubs, docks and the left ports untested. |
+| Speakers | Music plays clearly at a capped level. Long playback untested. |
+| Headphone jack, microphones | Headphones play and switch by themselves. Microphones untested. |
+| USB | USB 3 stick on the right-hand port, 296 MB/s read and 112 MB/s write. USB 2 devices, hubs, docks and the left ports untested. |
 | SD | Read and write passed on the older 7.1 kernel; not yet repeated on 7.3. |
-| Sleep | Not usable yet. |
-| Camera, hardware video decode, Touch ID | Not working yet. |
-| Thermal policy | Not enabled in Linux; hardware limits stay in force. |
+| Sleep | Lid, power key and HDMI passed with the right USB-C port switched off. With the port on, one test with nothing attached passed. Battery use asleep is unmeasured. |
+| Camera | 1080p at 30 fps; off at boot. Browser use untested. |
+| Hardware video decode | H.264, HEVC, VP9 and AV1. Browser use untested. |
+| Touch ID, Thunderbolt | Not tested. |
+| Thermal policy | Built in; not checked on the machine. |
 
 ## What is here
 

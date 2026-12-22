@@ -185,8 +185,8 @@ The edge root for the edge kernel (2026-12-18) is built with the host env `MESA=
 `aurora_icd.json` and `libvulkan_aurora.so` and an `ldd` with nothing missing (the packages were built against LLVM
 23.1.7 and run on the lock's 23.1.4). This Mesa 27 development stack (Vulkan 1.4) has been verified on hardware with
 niri at 3024x1890 @ 120 Hz and a spinning Vulkan cube. Optional audio/video packages (`AV=1`)
-come from `scripts/pkg/av/`. With them, and a kernel branch not published here yet, the internal speakers have played
-protected noise bursts; they are not enabled by default.
+come from `scripts/pkg/av/`. With them, and a kernel branch not published here yet, the internal speakers play music
+under protection; they are not enabled by default.
 
 ## Maintenance rule
 

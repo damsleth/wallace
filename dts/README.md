@@ -1,7 +1,7 @@
 # T6040 / J614s device-tree sources and checklist
 
 The "Verified" list was written on 2026-08-03; the "Still open" table was
-updated on 2026-12-21. The early bring-up checklist is complete enough to boot
+updated on 2026-12-22. The early bring-up checklist is complete enough to boot
 and exercise the board; this page now records what is verified and what still
 needs upstream-quality cleanup.
 
@@ -29,13 +29,13 @@ kernel tree; uncommitted kernel code is not part of the build.
 
 | Area | Required evidence |
 |---|---|
-| suspend | s2idle on the edge kernel (prepared, not run); a deeper sleep state |
+| suspend | s2idle works on the edge kernel with the right USB-C port's driver unbound; with it bound, passed only with nothing attached. Its device tree is not published here yet. Open: a deeper sleep state |
 | panel backlight | Correct DCP/DWI ownership and bindings |
 | keyboard backlight | Working through `fpwm0` and `pwm-leds`; keep regression coverage |
 | USB host | Works on the right-hand port on the edge kernel; its device tree is not published here yet. USB 2 devices, hubs and the left ports are untested |
 | HDMI | Works on the edge kernel; its device tree is not published here yet. Audio, 4K and USB-C displays are untested |
-| speakers | Work on the edge kernel under speakerguardd; its device tree is not published here yet |
-| camera | Not working; the ISP node stays disabled |
+| speakers, headphones | Work on the edge kernel, the speakers under speakerguardd; its device tree is not published here yet |
+| camera, video decode | Work on the edge kernel; its device tree is not published here yet. The nodes here stay disabled |
 
 ## Validation for every DT change
 

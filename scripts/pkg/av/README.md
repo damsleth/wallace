@@ -3,10 +3,11 @@
 The packages an `AV=1` Arch root adds (`scripts/t6040-build-root.sh`, guest block `AV`). They replace the earlier
 `scripts/pkg/speakerguardd`, which never switched the kernel's speaker interface and so could never play.
 
-**What works:** the J614s's internal speakers played noise bursts at six levels with these packages, with the amps
-capped at −30 dB. Music, speech, long playback and any level above the cap are untested, and nothing here enables the
-speakers by default. The camera packages have not produced a picture. **The kernel side is not in this repository:**
-the J614 speaker interface and its −30 dB ceiling are in a kernel branch that is not published here yet. Without it the
+**What works:** the J614s's internal speakers play music with these packages, with the amps capped at −30 dB. Long
+playback and any level above the cap are untested, and nothing here enables the speakers by default. The camera gives
+1080p at 30 fps in the lab. **The kernel side is not in this repository:**
+the J614 speaker interface with its −30 dB ceiling and the camera support are in a kernel branch that is not published here yet.
+Without it the
 supervisor never grants playback and the speakers stay at the kernel's floor.
 
 | Dir | From (alarm-aurora `a808e7ae` unless noted) | Wallace changes |

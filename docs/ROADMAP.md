@@ -1,6 +1,6 @@
 # T6040 / J614s Linux roadmap
 
-This roadmap defines the stages and completion criteria (updated 2026-12-21).
+This roadmap defines the stages and completion criteria (updated 2026-12-22).
 
 ## A. Proxy and recovery
 
@@ -14,7 +14,7 @@ for each trial. The removable stage-2 design is deferred; the NVMe root replaced
 ## C. Kernel and board description
 
 Wallace 7.3 derives from Aurora plus local carries, including an edge track on newer Aurora display, GPU and
-audio code. The edge track runs the working speakers, USB 3 host and HDMI; its kernel, m1n1 and device-tree changes are
+audio code. The edge track runs everything in section G; its kernel, m1n1 and device-tree changes are
 not published here yet, and neither are the last changes for the native internal display. The 7.1 line is frozen. kexec and crash-kernel support on 7.3 remain open. Keep the local
 J614s DT and split NVMe contract.
 
@@ -24,14 +24,13 @@ candidate remains unbooted on hold.
 ## D. Local usable machine
 
 Keyboard, trackpad, haptics, Norwegian layout and the internal DCP display (3024x1890 at 120 Hz and 60 Hz) work.
-USB 3 host works on the right-hand port with one stick (5 Gbps, read/write, 5 of 5 replugs), switched on by hand per
-boot. Remaining work: USB on at every boot, USB 2 devices, hubs, docks and the left ports, panel brightness, and 7.3 SD
+USB 3 host works on the right-hand port with one stick (5 Gbps, read/write, replug) and comes up at every boot, on a
+kernel not published here yet. Remaining work: USB 2 devices, hubs, docks and the left ports, panel brightness, and 7.3 SD
 acceptance (SD read/write passed on 7.1).
 
 ## E. WiFi and Bluetooth
 
-WiFi (`wpa_supplicant`) works and the Bluetooth controller is up. NetworkManager/iwd and Bluetooth device integration
-are separate desktop steps.
+WiFi works through NetworkManager and the Bluetooth controller is up. Bluetooth devices are untested.
 
 ## F. GPU
 
@@ -44,19 +43,17 @@ sustained load under a live session, and concurrent-render testing remain.
 
 ## G. Power and peripherals
 
-Working, switched on by hand:
-- **HDMI:** one 3440x1440 monitor at 60 Hz as an extended niri desktop, replug included. Open: HDMI at every boot, HDMI
-  audio, 4K, other monitors and USB-C displays. A boot with HDMI armed must not suspend.
-- **Internal speakers:** protected playback of noise bursts at six levels, amps capped at -30 dB. Open: music, long
-  playback, and whether to enable them by default.
+Working on lab kernels that are not published here yet:
+- **HDMI:** one 3440x1440 monitor at 60 Hz as an extended niri desktop, by itself, replug included. Open: the picture drops for
+  about 1 s at each plug-in; HDMI audio, 4K, other monitors, idle screen-off and USB-C displays.
+- **Audio:** music on the internal speakers, amps capped at -30 dB, and headphones with automatic switching. Open: long
+  playback and microphones.
+- **Camera:** 1080p at 30 fps, off at boot. **Hardware video decoding:** H.264, HEVC, VP9 and AV1 at 1080p. Browser use of both is
+  open.
+- **Sleep (s2idle):** lid, power key and HDMI passed with the right USB-C port's driver unbound; with it bound, one test with nothing
+  attached passed. Open: the port in use, the camera on, and battery use asleep.
 
-The headphone-jack and HPAI sound cards register.
-
-Not working or not enabled:
-- **Suspend:** early s2idle freeze trials ran on the 7.3 base but saved little power. The next tests are prepared but
-  have not run on the edge line. Sleep stays masked.
-- **Camera, hardware video decode and fingerprint reader:** not working; ISP, AVD and Touch ID stay disabled.
-- **Thermal policy:** no Linux policy is enabled; hardware thermal limits stay in force.
+Built in but not checked on the machine: thermal policy. Not tested: Touch ID, Thunderbolt, chargers, docks and powered hubs, the left USB-C ports, two external displays.
 
 ## H. Persistent distro
 
@@ -68,10 +65,10 @@ persisted in the root build script.
 ## I. Arch + niri desktop
 
 Wayland (`niri`) now runs GPU-accelerated on the internal display at 3024x1890 and 120 Hz with a smooth pointer, and
-displayed a spinning Vulkan cube on screen (2026-12-21). Xorg + i3 also ran with GPU acceleration via glamor, but
+displayed a spinning Vulkan cube on screen (2026-12-21). The machine boots to a graphical login. Xorg + i3 also ran with GPU
+acceleration via glamor, but
 Xorg has only a software pointer on `apple-drm` (no cursor plane), making `niri` the target desktop. Remaining
-desktop work covers longer daily-use testing, NetworkManager/iwd, Bluetooth devices, audio routing, brightness, and
-power/suspend integration.
+desktop work covers longer daily-use testing, Bluetooth devices, brightness and power use asleep.
 
 ## Completion criteria
 
@@ -79,5 +76,6 @@ The daily-driver milestone requires a reliable enrolled boot to the persistent N
 trackpad, network, power telemetry, stable 14-CPU execution with low idle power, and clean shutdown.
 
 The desktop milestone adds GPU-accelerated niri at 120 Hz, brightness, audio, Bluetooth audio, useful suspend and
-laptop keys. Everyday USB, external displays and speaker playback, and the camera, hardware video decode and fingerprint reader
+laptop keys. More USB devices and displays, longer speaker playback, browser use of the camera and video decoder, and the
+fingerprint reader
 follow as each track is verified, with unverified items kept explicit.
