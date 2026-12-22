@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * e1221-av plus the fixed HDMI port behind dcpext0, armed on command. A test object, not the
+ * daily.
+ *
+ * Build only on kernel branch wallace/track-display-20261221 (not published) or a branch that carries it: the
+ * display-gate change that reads wallace,extdisp-manual-arm and enables only the crossbars dcpext0's mux-controls
+ * name. On an older kernel the HDMI chain would power up as soon as the PMP binds. Needs an m1n1
+ * change (wallace,dcpext0-handoff): without it no loader fills dcpext0's memory and the gate enables nothing.
+ *
+ * This J614s is the dcpext0 + dcpext1 harvesting layout (our ADT, 2026-11-01: dcpext0 and dcpext1 nodes, DISPEXT2
+ * SYS/FE/CPU all no_ps, dcpext2 only an alias). Its HDMI processor is dcpext0 (Aurora 2d888a6e0d22): DISPEXT0
+ * SYS/FE (0x340/0x348), PMP request report@11 (soc-device 18), crossbar state 0 on atcphy3.
+ *
+ * 1. Boot: inert. The loader publishes dcpext0's firmware memory; the gate checks the HDMI chain and parks it.
+ *    The display subsystem is held back until "arm" or "panel" is written to debugfs apple-display-gate/extdisp,
+ *    so the internal panel stays on the boot framebuffer until then.
+ * 2. dcpext0 is reduced to its fixed ATC3 path: no Type-C PHYs or crossbars (ATC0-2 are the USB track's). Its
+ *    typec-routes stay, disabled: the gate's chain list names them, and the DCP skips disabled routes.
+ * 3. dcpext1 (USB-C) and dcpext2 (absent here) get no firmware memory placeholders, so no loader can hand them over
+ *    and the gate never enables their chains.
+ * 4. atcphy3: the three tables that differ from this Mac's ADT atc-phy3 (Aurora carries the J616s values). The six
+ *    tables DP mode applies already match it.
+ * ps_dispext0_cpu (0x350) stays disabled: never probe it, its read resets the SoC.
+ */
+
+#include <dt-bindings/phy/phy.h>
+#include "t6040-j614s-wallace-daily-sleep-dcp-e1221-av.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 e1221-av + HDMI dcpext0, armed on command]";
+
+	chosen {
+		/* m1n1: fill dcpext0's text/data/heap from this boot's ADT (only dcpext0) */
+		wallace,dcpext0-handoff;
+		/* kernel display-gate: park the external power-up until debugfs "arm" */
+		wallace,extdisp-manual-arm;
+	};
+};
+
+&dcpext0 {
+	phys = <&atcphy3 PHY_TYPE_DP>;
+	phy-names = "dp-phy";
+	mux-controls = <&atcphy3_xbar 0>;
+	mux-control-names = "dp-xbar";
+	/delete-property/ apple,typec-dptx-phys;
+	/delete-property/ apple,typec-mux-indices;
+	/delete-property/ apple,typec-hybrid-first;
+	/*
+	 * PMGR bandwidth scratch of the ADT bwr-agent DISP_EXT0 (agent 3, BIRQ 0x5c = dispext0
+	 * function-bw_req_interrupt0): 0x20000 + 3 * 0x4000, by the rule that gives DISP_INT 0x20000,
+	 * DISP_EXT1 0x30000 and DISP_EXT2 0x34000. Aurora's 0x28000 is marked "guessed" and is agent 2 (SC).
+	 */
+	apple,bw-scratch = <&pmgr_dcp 0 4 0x2c000>;
+};
+
+&dcpext1 {
+	/delete-property/ memory-region;
+	/delete-property/ memory-region-names;
+};
+
+&dcpext2 {
+	/delete-property/ memory-region;
+	/delete-property/ memory-region-names;
+};
+
+/* This Mac's ADT atc-phy3; not applied in DP mode. */
+&atcphy3 {
+	apple,tunable-aus40cmn-shm =
+		<0xa04 0x0000007c 0x00000044>;
+	apple,tunable-auspll =
+		<0x3224 0x00000c00 0x00000800>,
+		<0x3230 0x0000001f 0x0000000f>,
+		<0x3240 0x07d8007f 0x04000049>,
+		<0x32b0 0x0b800000 0x01800000>,
+		<0x32e8 0x00060001 0x00040001>,
+		<0x3338 0x0f800000 0x07800000>;
+	apple,tunable-cio4pll =
+		<0x3a30 0x0000001f 0x0000000f>,
+		<0x3a4c 0x0000fe7f 0x0000521f>,
+		<0x3ab0 0x00700000 0x00300000>,
+		<0x3ae8 0x00060000 0x00020000>;
+};

@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * w3's DT (daily-sleep-dcp, board.dtb d4d217a1) on Aurora aurora-edge-20261217-1238 (83a914b8), kernel branch
+ * wallace/aurora-edge-20261217 (not published). Build only on that base (it fails on ce75: no fan-f0ac node).
+ *
+ * 1. The tag renamed the SMC fan nodes fan-F0Ac/fan-F1Ac to fan-f0ac/fan-f1ac. t6040-j614s-wallace.dts deletes
+ *    apple,fan-target and apple,fan-mode by path (read-only fans) and is shared with the ce75 line,
+ *    so it is left as it is: these two defines make cpp rewrite the F0Ac/F1Ac tokens in those paths (strings such
+ *    as apple,key-id = "F0Ac" are not touched by cpp). The DTC-decoded DTB is checked for the deletion.
+ * 2. Everything the tag enables that w3's DTB did not have enabled stays off below, so the first window on this
+ *    base changes the kernel code only.
+ */
+
+#define F0Ac f0ac
+#define F1Ac f1ac
+#include "t6040-j614s-wallace-daily-sleep-dcp.dts"
+#undef F0Ac
+#undef F1Ac
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily-dcp on Aurora edge-20261217: w3 hardware set]";
+};
+
+/*
+ * Enabled by the tag, not enabled in w3 (DTC-decoded DTB diff against d4d217a1). Kept on: ps @100, @390 and @398 of
+ * power-management@502280000, because w3's PCIe (WiFi/BT) node and its DARTs now name @390/@398 as power domains
+ * and @100 is @390's parent. Among those disabled: three SPMI buses, the radio PMU and NFC on spmi@510914000, the
+ * battery monitor on spmi@509014000, the sleep controller, the USB4/CIO and PCIe tunnels, cpuidle (off in w3), DPA.
+ */
+&{/aop@510600000/als-temp} { status = "disabled"; };
+&{/aop@510600000/devmotion6} { status = "disabled"; };
+&{/audio-controller-1} { status = "disabled"; };
+&{/audio-controller-2} { status = "disabled"; };
+&{/audio-controller-3} { status = "disabled"; };
+&{/cio@381ac0000} { status = "disabled"; };
+&{/cio@381ac0000/iommu@1a80000} { status = "disabled"; };
+&{/cio@381ac0000/nhi@1f00000} { status = "disabled"; };
+&{/cio@389ac0000} { status = "disabled"; };
+&{/cio@389ac0000/iommu@1a80000} { status = "disabled"; };
+&{/cio@389ac0000/nhi@1f00000} { status = "disabled"; };
+&{/cio@391ac0000} { status = "disabled"; };
+&{/cio@391ac0000/iommu@1a80000} { status = "disabled"; };
+&{/cio@391ac0000/nhi@1f00000} { status = "disabled"; };
+&{/clock-disp0} { status = "disabled"; };
+&{/cpuidle} { status = "disabled"; };
+&{/display-power@5048a9c14} { status = "disabled"; };
+&{/i2c@429020000} { status = "disabled"; };
+&{/i2c@429030000} { status = "disabled"; };
+&{/iommu@301020000} { status = "disabled"; };
+&{/iommu@429060000} { status = "disabled"; };
+&{/iommu@521260000} { status = "disabled"; };
+&{/mailbox@381108000} { status = "disabled"; };
+&{/mailbox@389108000} { status = "disabled"; };
+&{/mailbox@391108000} { status = "disabled"; };
+&{/mailbox@429e08000} { status = "disabled"; };
+&{/pinctrl@510824000} { status = "disabled"; };
+&{/power-management@502280000/power-controller@130} { status = "disabled"; };
+&{/power-management@502280000/power-controller@1a0} { status = "disabled"; };
+&{/power-management@502280000/power-controller@1a8} { status = "disabled"; };
+&{/power-management@502280000/power-controller@1b0} { status = "disabled"; };
+&{/power-management@502280000/power-controller@1f8} { status = "disabled"; };
+&{/power-management@502280000/power-controller@238} { status = "disabled"; };
+&{/power-management@502280000/power-controller@240} { status = "disabled"; };
+&{/power-management@502280000/power-controller@248} { status = "disabled"; };
+&{/power-management@502800000/power-controller@108} { status = "disabled"; };
+&{/power-management@502800000/power-controller@2d0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@328} { status = "disabled"; };
+&{/power-management@502800000/power-controller@330} { status = "disabled"; };
+&{/power-management@502800000/power-controller@398} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3a0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3a8} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3b0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3c0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3c8} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3d0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3d8} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3e8} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3f0} { status = "disabled"; };
+&{/power-management@502800000/power-controller@3f8} { status = "disabled"; };
+&{/power-management@502800000/power-controller@400} { status = "disabled"; };
+&{/power-management@502800000/power-controller@470} { status = "disabled"; };
+&{/power-management@502800000/power-controller@478} { status = "disabled"; };
+&{/power-management@502820000} { status = "disabled"; };
+&{/power-management@502820000/reset-controller@2024} { status = "disabled"; };
+&{/power-management@508300000/power-controller@f0} { status = "disabled"; };
+&{/power-management@508300000/power-controller@f8} { status = "disabled"; };
+&{/regulator-nor-flash-vcc} { status = "disabled"; };
+&{/serial@429200000} { status = "disabled"; };
+&{/sleep-controller@502888000} { status = "disabled"; };
+&{/smc@50c600000/gpio-low} { status = "disabled"; };
+&{/soc/aic-timebase@502580000} { status = "disabled"; };
+&{/soc/aon-ptd@50cdc0000} { status = "disabled"; };
+&{/soc/cpu-debug@508700000} { status = "disabled"; };
+&{/soc/crypto@42900c000} { status = "disabled"; };
+&{/soc/dma@410030000} { status = "disabled"; };
+&{/soc/dma@411030000} { status = "disabled"; };
+&{/soc/dpin@381e50000} { status = "disabled"; };
+&{/soc/dpin@381e58000} { status = "disabled"; };
+&{/soc/dpin@389e50000} { status = "disabled"; };
+&{/soc/dpin@389e58000} { status = "disabled"; };
+&{/soc/dpin@391e50000} { status = "disabled"; };
+&{/soc/dpin@391e58000} { status = "disabled"; };
+&{/soc/dwi@5029b0000} { status = "disabled"; };
+&{/soc/scaler@521000000} { status = "disabled"; };
+&{/soc/video-codec@301000000} { status = "disabled"; };
+&{/sound} { status = "disabled"; };
+&{/spmi@509014000/battery-monitor@b} { status = "disabled"; };
+&{/spmi@5090d4000} { status = "disabled"; };
+&{/spmi@509114000} { status = "disabled"; };
+&{/spmi@510914000} { status = "disabled"; };
+&{/spmi@510914000/nfc@9} { status = "disabled"; };
+&{/spmi@510914000/pmic@e} { status = "disabled"; };
+&{/usb4-pcie-tunnel-0/dma@384068000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-0/iommu@384000000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-0/pcie@1c50000000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-1/dma@38c068000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-1/iommu@38c000000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-1/pcie@1c60000000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-2/dma@394068000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-2/iommu@394000000} { status = "disabled"; };
+&{/usb4-pcie-tunnel-2/pcie@1c70000000} { status = "disabled"; };
+
+/*
+ * New on this base on nodes w3 also had enabled; held to w3's behaviour:
+ * - SMC: apple,sleep-pmvc makes macsmc write pmVC (the VDD_CIO rail mask) and apple,sleep-wake-type WKTP before a
+ *   firmware sleep. Both are new writes; pmVC concerns rails. The sleep driver is
+ *   off above, so neither runs; the properties go too.
+ * - CLPC: apple,smc lets clpc.c write SMC zETM (macOS High Power / Low Power mode) on a platform-profile change, and
+ *   read SMC power keys. w3 had no apple,smc here.
+ * - Watchdog: w3's single register. The tag adds "reconfig" (reset routing) and "deadline" (SMC AP deadline) writes.
+ */
+&{/smc@50c600000} {
+	/delete-property/ apple,sleep-pmvc;
+	/delete-property/ apple,sleep-wake-type;
+};
+
+&{/power-management@5048aa000/performance-controller@1} {
+	/delete-property/ apple,smc;
+};
+
+&{/watchdog@50836c000} {
+	reg = <0x05 0x836c000 0x00 0x4000>;
+	/delete-property/ reg-names;
+};
+
+/*
+ * GPU Tg hwmon channels: the tag gives these 22 nodes apple,no-data-below-millicelsius = <10000>, so a reading
+ * under 10 C returns -ENODATA. On w3x they read 2.2-2.4 C at idle and t6040-3029-temperature.py (the 100 C run
+ * gate, pinned) requires them; -ENODATA makes it STOP. Dropped so the channels report as on w3x.
+ */
+&{/smc@50c600000/hwmon/temperature-Tg05} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0S} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0Y} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0k} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0z} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1V} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1l} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg04} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0K} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0L} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0R} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0X} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0d} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0e} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0j} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg0y} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1E} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1F} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1U} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1c} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1d} { /delete-property/ apple,no-data-below-millicelsius; };
+&{/smc@50c600000/hwmon/temperature-Tg1k} { /delete-property/ apple,no-data-below-millicelsius; };
+
+/*
+ * AOP: the tag gives T6040 the compatible apple,t6040-aop alone. Wallace's m1n1 reserves the AOP
+ * firmware segments only on an okay "apple,t6041-aop" node, so on e2y the kernel found no memory-region and AOP,
+ * its audio DAI and the headphone jack card failed. w3's
+ * value: m1n1 reserves the segments again, and the kernel maps both compatibles to the same HW_CFG_T6040_AFK.
+ */
+&{/aop@510600000} {
+	compatible = "apple,t6041-aop";
+};
+
+/*
+ * SIO: the tag adds an "sio" alias, so m1n1's dt_setup_sio reserves SIO firmware and sets the SIO node okay at boot,
+ * though this file keeps it disabled. Inert with APPLE_SIO=n, but not w3's hardware set: drop the alias.
+ */
+/ {
+	aliases {
+		/delete-property/ sio;
+	};
+};

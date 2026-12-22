@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Suspend track (5060): e1221-av plus what one chainloaded boot needs to run several s2idle tests. Build only on
+ * kernel branch wallace/track-suspend-20261221 (not published) or later (the av carries, the rtc-apple-pmu picks and its bind
+ * gate), with CONFIG_RTC_DRV_APPLE_PMU=y and CONFIG_PM_DEBUG=y.
+ *
+ * 1. cpuidle on (as w5/2024): on T6040 both states are WFI and nothing writes CYC_OVRD, but only a cpuidle state
+ *    with enter_s2idle reaches tick_freeze(), so without it timekeeping runs through the freeze and the CPUs keep
+ *    taking ticks.
+ * 2. nub-spmi0 without the power domain t6040-j614s-wallace.dts gave it: ps_nub_spmi0 is disabled in the tag's
+ *    t6040-pmgr.dtsi, so the controller has failed its probe (-110) on every 7.3 and edge boot and there is no RTC
+ *    at all. The tag's own J614s node and the 7.1 pmurtc-ro DT have no power-domains, as here. pmic@e keeps
+ *    read-only, so the nvmem core refuses every cell write (rtc_offset, boot_stage, ...).
+ * 3. The PMU RTC node okay: the s2idle wake source that needs no ssh and no hand. Its driver is built in behind
+ *    rtc_apple_pmu.bind (default 0), so nothing touches the PMU until a test binds it over ssh. Its alarm registers
+ *    (Abbey 0x2000 ctrl, 0x2008 compare, 0x200e mask, SPMI IRQ 2) are the ADT's spmi-abbeyL1 info-rtc_alarm_* values.
+ * 4. No DCP host stop: dcp_t6041_map_power() maps the display-power node whatever its status, so with the tag's
+ *    apple,sleep-host-stop an s2idle cold-stops the internal DCP and lowers DISP0's power words (dcp.c
+ *    dcp_t6041_s2idle(); T6040 admitted by Aurora 95178f3b7832, tested there on 26.6.2 only). That is the 2025
+ *    DISP power-down stop line on our 26.5.2 pair, so the DCP keeps running across the freeze; the panel is blanked
+ *    by DPMS before it.
+ * The sleep controller (deep sleep) stays disabled: with it bound, NVMe would power ANS off in s2idle and the SMC
+ * and sleep driver would take their firmware-sleep paths. The DCP display-power node stays disabled.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-dcp-e1221-av.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace edge e1221-av + suspend track: cpuidle, nub-spmi0, PMU RTC alarm]";
+};
+
+&cpuidle {
+	status = "okay";
+};
+
+&nub_spmi0 {
+	/delete-property/ power-domains;
+};
+
+&pmu_rtc {
+	status = "okay";
+};
+
+&dcp {
+	/delete-property/ apple,sleep-host-stop;
+};

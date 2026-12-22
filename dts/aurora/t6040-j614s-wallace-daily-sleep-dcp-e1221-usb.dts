@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * e1221-av plus the right USB-C port (hpm2, atcphy2, dwc3_2). Build only on kernel branch
+ * wallace/track-usb-20261221 (not published) or later: that branch carries apple,no-power-role-swap and drops the board LOCK key.
+ *
+ * Inert until armed over ssh: the PHY (phy-apple-t6040-usb2), dwc3-apple and sn201202x are modules that the root
+ * does not carry, so at boot only the a1 SPMI controller, the two dwc3_2 DARTs and the PHY mailbox probe. The
+ * port's PD controller is reached only when sn201202x is loaded with bind=1. From then on its firmware
+ * sources VBUS to whatever is plugged into the right port, so only a known passive sink, attended.
+ *
+ * nub_spmi_a0 (hpm0 DebugUSB, hpm1, hpm5 MagSafe) and ports 0/1 stay disabled. The J614s ATC trims come from
+ * profile 2 (t6040-j614s-usb3-trims.dtsi); port 2's sixteen lists were compared with the J614s ADT.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-dcp-e1221-av.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily-dcp on Aurora edge-20261217: e1221-av + right USB-C port]";
+};
+
+&nub_spmi_a0 { status = "disabled"; };
+
+&nub_spmi_a1 { status = "okay"; };
+
+&hpm2 {
+	/* No SWDF/SWUF/SWSr/SWSk from sysfs */
+	apple,no-data-role-swap;
+	apple,no-power-role-swap;
+};
+
+&atcphy2 { status = "okay"; };
+&atcphy2_mbox { status = "okay"; };
+&dwc3_2_dart_0 { status = "okay"; };
+&dwc3_2_dart_1 { status = "okay"; };
+&dwc3_2 { status = "okay"; };

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * e1217 (the edge daily, no speakers, no camera) plus the speaker card and the camera opt-in. Build only on
+ * kernel branch wallace/aurora-edge-20261221-av (not published) or later (the J614 spk_v2_only and -30 dB lease-ceiling carries).
+ * e1217 stays the daily.
+ *
+ * Speakers: the apple,j614-macaudio card and the two
+ * SN012776 amp buses (i2c1: 0x38-0x3a, i2c3: 0x3b-0x3d). The amps, SDZ (AP 54), IRQ (AP 55), AOP, ADMACs and power
+ * domains are the tag's and unchanged. macaudio binds the speaker link only if the boot loader adds every amp's
+ * apple,speaker-config and apple,amp-dcblocker-config rows; without them it drops the speaker link (fail safe) and
+ * the amp components never probe (SDZ stays low).
+ *
+ * Camera: only the m1n1 opt-in. The ISP and its three
+ * DARTs stay disabled here; m1n1 enables them only on a boot that passes its checks.
+ */
+
+#include "t6040-j614s-wallace-daily-sleep-dcp-e1217.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 daily-dcp on Aurora edge-20261217: e1217 + speakers + ISP opt-in]";
+
+	chosen {
+		wallace,isp-handoff;
+	};
+};
+
+&{/sound} { status = "okay"; };
+&{/i2c@429014000} { status = "okay"; };
+&{/i2c@42901c000} { status = "okay"; };

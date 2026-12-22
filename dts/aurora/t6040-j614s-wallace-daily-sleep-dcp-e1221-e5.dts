@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * e5 (2026-12-21): the HDMI track's device tree plus the USB track's right-port overlay, for one boot that tests
+ * both. Both are inert at boot: USB needs its modules loaded by hand, HDMI needs the display gate armed by hand.
+ * The suspend track changes boot behaviour (cpuidle, nub-spmi0, DCP stop route) and keeps its own DTB.
+ * Sources: ...-e1221-av-hdmi.dts and ...-e1221-usb.dts (keep the three in step).
+ */
+#include "t6040-j614s-wallace-daily-sleep-dcp-e1221-av-hdmi.dts"
+
+/ {
+	model = "Apple MacBook Pro (M4 Pro) J614s [Wallace 7.3 e1221-av + HDMI dcpext0 (armed on command) + right USB-C port (modules)]";
+};
+&nub_spmi_a0 { status = "disabled"; };
+
+&nub_spmi_a1 { status = "okay"; };
+
+&hpm2 {
+	/* No SWDF/SWUF/SWSr/SWSk from sysfs */
+	apple,no-data-role-swap;
+	apple,no-power-role-swap;
+};
+
+&atcphy2 { status = "okay"; };
+&atcphy2_mbox { status = "okay"; };
+&dwc3_2_dart_0 { status = "okay"; };
+&dwc3_2_dart_1 { status = "okay"; };
+&dwc3_2 { status = "okay"; };
