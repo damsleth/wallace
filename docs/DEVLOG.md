@@ -567,8 +567,8 @@ the discipline around them.
   cycles re-enumerated in both plug orientations. Since 2026-12-22 the port comes
   up at every boot (296 MB/s read, 112 MB/s write). With its driver bound,
   sleep needs a kernel that lets the port controller sleep; that passed with
-  the port empty. Untested: USB 2 devices, hubs, docks, HID, the left ports,
-  sleep with a device and long transfers. These kernel and device-tree
+  the port empty and with an unmounted stick in it. Untested: USB 2 devices, hubs, docks, HID, the left ports,
+  sleep with a mounted stick and long transfers. These kernel and device-tree
   changes are not published here yet.
 - `vconn_source` reads `yes` with a plain stick attached. It is the source-side
   default, not proof of a powered cable or accessory: check the Type-C
@@ -899,6 +899,6 @@ Do not repeat these without new evidence:
 | 2026-12-17 | **First GPU-accelerated desktop and Wayland (niri) first light on J614s.** G16S renders OpenGL ES and Vulkan with Aurora Mesa; internal DCP drives 3024x1890 at 120 Hz and 60 Hz with 20 clean DPMS cycles; Xorg + i3 runs with glamor (`glxgears` about 1150 FPS, software-cursor lag); `niri` (Wayland) runs on the internal DCP with G16S and a smooth pointer; Vulkan CTS subsets and GPU memory ladder pass |
 | 2026-12-20 | **Rebased edge kernel and Mesa 27 (Vulkan 1.4) verified.** After disabling `APPLE_ADT_SYSFS` (which faulted on a read-only firmware ADT window), the rebased edge kernel boots cleanly; Vulkan 1.4 on the Mesa 27 development build (`vulkan-aurora`) passes an 18 GiB memory ladder and the CTS subsets, except two crashes in one cooperative-matrix group |
 | 2026-12-21 | **Wayland desktop, speakers, USB 3 host and HDMI on the edge kernel.** `niri` at 3024x1890 @ 120 Hz with a spinning Vulkan cube (`vkcube`) on screen. The internal speakers play protected noise bursts at six levels, amps capped at -30 dB (music untested, off by default). A USB 3 stick reads and writes at 5 Gbps on the right-hand port, 5 of 5 replugs. The HDMI port drives a 3440x1440 monitor at 60 Hz as an extended desktop. USB and HDMI are switched on by hand per boot. Suspend is prepared but not run on this line; camera, hardware video decode, the fingerprint reader and thermal policy are not working or not enabled |
-| 2026-12-22 | **Boot from the internal SSD to a graphical login, with most hardware working**, on lab kernels not published here yet: music, headphones, HDMI and USB 3 by themselves, hardware video decoding (H.264, HEVC, VP9, AV1), camera at 1080p, and sleep by lid and power key, HDMI included, with the right USB-C port's driver unbound. With it bound, one sleep test with nothing attached passed |
+| 2026-12-22 | **Boot from the internal SSD to a graphical login, with most hardware working**, on lab kernels not published here yet: music, headphones, HDMI and USB 3 by themselves, hardware video decoding (H.264, HEVC, VP9, AV1), camera at 1080p, and sleep by lid and power key, HDMI included, with the right USB-C port's driver unbound. With it bound, 30 s sleep tests passed bare, with HDMI, with a USB stick and with the camera on |
 
 Detailed transcripts, hashes, retractions, and per-experiment stop conditions remain in Git history.

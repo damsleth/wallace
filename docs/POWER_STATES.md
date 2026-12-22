@@ -247,7 +247,7 @@ Other tickets on the way to a sleep CJ can use daily:
   the DebugUSB cable, and part A, `PSTR` against macOS `powermetrics`. A DC-in energy accumulator is not known.
 - **2022**: the monotonic/watchdog fix, required before sleep is unmasked. The cpuidle change fixed it on w4 (2023 cycle 1).
 - **2016 item 4**: s2idle aborts while `sn201202x` (the USB-PD chip on hpm2) is bound, because SLEEP is refused. A lab
-  kernel that allows it slept with the port empty (2026-12-22); it is not published here yet.
+  kernel that allows it slept with the port empty and with a USB stick in it (2026-12-22); it is not published here yet.
 - **5060**: the suspend plan lists candidate experiments. Use `BAAC` for frozen power and check the counter units
   for the selected kernel. A longer mid-charge freeze needs its own ticket gates and review.
 - **6008**: stage A answered it on w4: idle cores and clusters are hardware-gated under our WFI, except `PCPM0`.

@@ -29,7 +29,7 @@ kernel tree; uncommitted kernel code is not part of the build.
 
 | Area | Required evidence |
 |---|---|
-| suspend | s2idle works on the edge kernel with the right USB-C port's driver unbound; with it bound, passed only with nothing attached. Its device tree is not published here yet. Open: a deeper sleep state |
+| suspend | s2idle works on the edge kernel in 30 s tests, with HDMI or a USB stick attached too. Its device tree is not published here yet. Open: a deeper sleep state |
 | panel backlight | Correct DCP/DWI ownership and bindings |
 | keyboard backlight | Working through `fpwm0` and `pwm-leds`; keep regression coverage |
 | USB host | Works on the right-hand port on the edge kernel; its device tree is not published here yet. USB 2 devices, hubs and the left ports are untested |
