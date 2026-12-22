@@ -66,5 +66,5 @@ jobs:
           tag="linux-7.3-daily-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Wallace 7.3 daily kernel (${GITHUB_SHA::7})" \
-            --notes "Aurora \`${AURORA_BASE::8}\` + \`patches/linux-wallace-7.3\`, \`AURORA_PROFILE=daily\`, built on \`ubuntu-24.04-arm\` (run ${GITHUB_RUN_ID}). Experimental: not a boot object, not preflighted, and without the \`v7.3.3\` merge the lab's daily carries." \
+            --notes "Kernel only, no distro included. Aurora Linux \`${AURORA_BASE::8}\` + \`patches/linux-wallace-7.3\`, \`AURORA_PROFILE=daily\` ([build log](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})). Experimental: not a boot object, not preflighted, and without the \`v7.3.3\` merge the lab's daily carries." \
             Image-daily *.dtb config-daily SHA256SUMS
