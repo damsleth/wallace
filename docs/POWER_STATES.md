@@ -30,7 +30,7 @@ Tags as in the rest of the repo: **C** = seen in a log or in code, **I** = infer
   the always-on side keep DRAM in self-refresh. That is a much deeper state than ours, so expect macOS sleep to be far
   below 3.3 W, but the gap is unmeasured.
 - **Today in practice:** on the kernels published here, closing the lid does **not** suspend (sleep is masked in the
-  root). A newer lab kernel sleeps (2026-12-22), but its power use is unmeasured. Shut down before you bag the machine. At ~3.3 W
+  root). A newer lab kernel sleeps at about 1.7 W (2026-12-22, 26 minutes on cable power). Shut down before you bag the machine. At ~3.3 W
   a frozen night of 8 hours would cost about 44 % of the battery; awake with the lid shut
   (3.66 W) about 49 %. Today a freeze saves little.
 

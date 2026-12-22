@@ -34,7 +34,7 @@ bring up the GPU and show the screen through the boot framebuffer.
 | Headphone jack, microphones | Headphones play and switch by themselves. Microphones untested. |
 | USB | USB 3 stick on the right-hand port, 296 MB/s read and 112 MB/s write. USB 2 devices, hubs, docks and the left ports untested. |
 | SD | Read and write passed on the older 7.1 kernel; not yet repeated on 7.3. |
-| Sleep | 30-second tests passed with HDMI, with a USB stick and with the camera on. Lid and power key work, tested one kernel earlier. Battery use asleep is unmeasured. |
+| Sleep | Lid and power key work; also tested with HDMI, a USB stick and the camera on. About 1.7 W asleep, measured on cable power; a night on battery is untested. |
 | Camera | 1080p at 30 fps; off at boot. Browser use untested. |
 | Hardware video decode | H.264, HEVC, VP9 and AV1. Browser use untested. |
 | Touch ID, Thunderbolt | Not tested. |

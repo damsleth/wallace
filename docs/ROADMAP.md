@@ -50,8 +50,8 @@ Working on lab kernels that are not published here yet:
   playback and microphones.
 - **Camera:** 1080p at 30 fps, off at boot. **Hardware video decoding:** H.264, HEVC, VP9 and AV1 at 1080p. Browser use of both is
   open.
-- **Sleep (s2idle):** 30 s tests passed with HDMI, with an unmounted USB stick and with the camera on. Lid and power key passed one
-  kernel earlier. Open: a mounted stick, long sleeps and battery use asleep.
+- **Sleep (s2idle):** 30 s tests passed with HDMI, with an unmounted USB stick and with the camera on. Lid and power key work.
+  About 1.7 W asleep over 26 minutes, on cable power. Open: a mounted stick and a night on battery.
 
 Built in but not checked on the machine: thermal policy. Not tested: Touch ID, Thunderbolt, chargers, docks and powered hubs, the left USB-C ports, two external displays.
 
