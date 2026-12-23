@@ -1,0 +1,37 @@
+From faa8765778003118c2cc5adc166475dffacc1b96 Mon Sep 17 00:00:00 2001
+From: Ryan Murray <ryan@aurorasilicon.org>
+Date: Mon, 21 Dec 2026 16:56:01 +1100
+Subject: [PATCH 26/54] wifi: brcmfmac: do not select PSK offload for an SAE
+ connection
+
+Userspace can pass a PSK along with an SAE AKM. The connect path then
+picked the WPA2 PSK offload for a WPA3 connection. Check the AKM first,
+as Linux 7.4 does.
+
+Signed-off-by: Ryan Murray <ryan@aurorasilicon.org>
+(cherry picked from commit 253c561986db003601aae2caa46e3cdb63109a7f)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 5a07b751a67a1a60ac9a99b35d6745879b6bfb9e)
+---
+ .../net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c    | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+index 8f8abb08f548..f153fbd23561 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2997,7 +2997,12 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 		goto done;
+ 	}
+ 	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_FWSUP)) {
+-		if (params->crypto.psk) {
++		u32 akm = params->crypto.n_akm_suites ?
++			  params->crypto.akm_suites[0] : 0;
++		bool is_sae_akm = akm == WLAN_AKM_SUITE_SAE ||
++				  akm == WLAN_AKM_SUITE_FT_OVER_SAE;
++
++		if (params->crypto.psk && !is_sae_akm) {
+ 			if ((profile->use_fwsup != BRCMF_PROFILE_FWSUP_SAE) &&
+ 			    (profile->use_fwsup != BRCMF_PROFILE_FWSUP_PSK)) {
+ 				if (WARN_ON(profile->use_fwsup !=
+

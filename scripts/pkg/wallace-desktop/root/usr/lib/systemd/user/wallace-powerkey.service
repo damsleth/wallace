@@ -1,0 +1,12 @@
+# In the desktop the power key opens the power menu (niri's config), so logind must not power off on it. Only while the
+# session runs: on the login screen and the consoles the key is a clean power-off.
+[Unit]
+Description=Leave the power key to the desktop
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=systemd-inhibit --what=handle-power-key --mode=block --who=Wallace "--why=the power key opens the power menu" sleep infinity
+
+[Install]
+WantedBy=graphical-session.target

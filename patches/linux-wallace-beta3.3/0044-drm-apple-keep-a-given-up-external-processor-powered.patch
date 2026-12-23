@@ -1,0 +1,48 @@
+From c61cf7880e76a34b519ecadb6d30aebd184da41c Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 03:19:42 +0100
+Subject: [PATCH 44/54] drm/apple: keep a given-up external processor powered
+ in s2idle (Wallace)
+
+Ported from 5c630594d660 ("drm/apple: T6040: refuse sleep_power_off, keep
+dead processors powered"), its ext_dead part unchanged.
+
+An external processor given up at probe or bind stays bound, and its suspend
+returned early, without the wakeup path. genpd then lowered DISPEXT0_FE and
+SYS with DISPEXT0_CPU still up, which resets the SoC. Hold its domains like
+those of a working one.
+
+The rest of the original is left out: its sleep_power_off part is in the port
+of 612640c4dc18, and the check for a processor with no driver belongs to the
+display-gate driver, which is not on this base.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/apple/dcp.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 15b4f74bc64c..5b900775418e 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -17271,10 +17271,17 @@ static int dcp_platform_suspend(struct device *dev)
+ 
+ 	/*
+ 	 * An external DCP given up at probe may never have set up the works
+-	 * below, and one given up has nothing to put down.
++	 * below, and one given up has nothing to put down. Wallace: but its
++	 * CPU word is still up and its firmware may run, so its domains stay on
++	 * as those of a working one: genpd would cut SYS and FE from under it.
+ 	 */
+-	if (READ_ONCE(dcp->ext_dead))
++	if (READ_ONCE(dcp->ext_dead)) {
++		dev_warn(dev, "external display processor given up earlier: kept powered through the sleep\n");
++		device_set_wakeup_path(dev);
++		dcp_sleep_hold_phys(dcp);
++		dcp_sleep_hold_xbars(dcp);
+ 		return 0;
++	}
+ 
+ 	/* A firmware start from the last resume finishes first; this sleep stops it again. */
+ 	flush_work(&dcp->s2r_prewarm_work);
+

@@ -1,0 +1,13 @@
+#!/bin/sh
+# wallace record    start recording the screen, or stop it. The film goes to ~/Videos, without sound
+set -u
+u=$(id -u)
+# wf-recorder only acts when the picture changes, also on the signal to stop. So each notice comes while it runs: on a
+# still screen the first one gives the film its first frame, and the one here ends it. The call that started it says where the film is.
+pkill -INT -u "$u" -x wf-recorder && exec notify-send -u low -t 1500 "Stopping the recording"
+f="$HOME/Videos/Recording from $(date '+%Y-%m-%d %H-%M-%S').mp4"
+o=$(niri msg focused-output | sed -n '1s/.*(\(.*\))$/\1/p')
+mkdir -p "$HOME/Videos"
+(sleep 0.5; pgrep -u "$u" -x wf-recorder >/dev/null && notify-send -u low "Recording the screen" "Ctrl+Shift+Cmd+6 stops it.") &
+if e=$(wf-recorder -o "$o" -f "$f" 2>&1 >/dev/null) && [ -s "$f" ]; then notify-send "Recording saved" "$f"
+else logger -t wallace-record "$e"; notify-send -u critical "The recording failed" "journalctl -t wallace-record"; fi

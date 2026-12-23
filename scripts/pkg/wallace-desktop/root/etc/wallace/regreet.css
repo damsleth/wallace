@@ -1,0 +1,14 @@
+/* Wallace login, dark in both themes. Colours: branding/themes/dark.sh. */
+frame, .background { border-color: transparent; }
+frame.background { background-color: alpha(@bg@, 0.80); border-radius: 14px; color: @fg@; }
+entry, combobox button, button { background-image: none; box-shadow: none; background-color: @raised@; color: @fg@; border-radius: 8px; }
+entry:focus-within { outline-color: @ring@; }
+button:focus-visible, combobox button:focus-visible { outline-color: @accent@; }
+button.suggested-action, button.destructive-action { background-image: none; box-shadow: none; color: @on_accent@; border-radius: 8px; }
+button.suggested-action { background-color: @accent_fill@; }
+button.suggested-action:hover, button.suggested-action:focus { background-color: @accent_hover@; }
+button.destructive-action { background-color: alpha(@surface@, 0.85); }
+button.destructive-action:hover { background-color: @danger_hover@; }
+/* ReGreet says which session it chose, for its first 5 s, and has no setting for it. Later messages show, and errors at once. */
+@keyframes quiet { from, to { opacity: 0; } }
+infobar.info { animation: quiet 6s; }

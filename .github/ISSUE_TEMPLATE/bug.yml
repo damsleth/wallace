@@ -1,0 +1,40 @@
+name: Bug
+description: Something does not work on a 14-inch MacBook Pro with M4 Pro (Mac16,8)
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Leave out serial numbers, MAC addresses, Wi-Fi names and passwords, Apple firmware files and anything taken from macOS,
+        in logs too.
+  - type: input
+    id: version
+    attributes:
+      label: Release or commit
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel release
+      description: "`uname -r`. With Wallace installed, paste all of `wallace status` below instead."
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: textarea
+    id: log
+    attributes:
+      label: Log or self-test output
+      render: text

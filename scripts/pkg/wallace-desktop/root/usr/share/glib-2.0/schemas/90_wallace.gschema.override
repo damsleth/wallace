@@ -1,0 +1,15 @@
+# Wallace Linux: what GTK programs start from; a user's own setting wins.
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+gtk-theme='Adwaita-dark'
+accent-color='teal'
+icon-theme='Wallace'
+cursor-theme='Adwaita'
+cursor-size=24
+font-name='Noto Sans 11'
+document-font-name='Noto Sans 11'
+monospace-font-name='Noto Sans Mono 11'
+clock-format='24h'
+
+[org.gnome.desktop.wm.preferences]
+button-layout=':close'

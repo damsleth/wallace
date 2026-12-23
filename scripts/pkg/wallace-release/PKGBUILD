@@ -1,0 +1,38 @@
+# Wallace Linux: identity, language, keyboard, the wallace command. Every root needs it: what is
+# only for the maintainer's test machine is in another package, wallace-lab.
+pkgname=wallace-release
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace Linux base files: identity, locale, Norwegian keyboard, wallace command"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(filesystem glibc systemd kbd bash sudo openssh polkit wallace-branding)
+# The maintainer's repository only: an older root had wallace-lab's files in this package and must not lose them in an update.
+[ -z "${WALLACE_LAB:-}" ] || depends+=(wallace-lab)
+[ -n "${WALLACE_LAB:-}" ] || replaces=(wallace-usb)   # it held the USB-C drivers back; now the kernel loads them
+optdepends=('pacman-contrib: count the updates in wallace status'
+    'btrfs-progs: keep the system from before an update in the boot menu'
+    'binutils: the same')
+depends+=(gum zsh)          # the screens before the first sign-in (wallace-owner-setup.service), and the shell they give
+install=wallace-release.install
+backup=(etc/default/grub.d/60-wallace.cfg etc/gitconfig etc/hostname etc/locale.conf etc/profile.d/wallace.sh etc/vconsole.conf etc/X11/xorg.conf.d/00-keyboard.conf etc/zsh/zshenv etc/zsh/zshrc
+    etc/ssh/sshd_config.d/10-wallace.conf etc/wallace/update.conf)
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+    # /etc/os-release is the file every program reads first (os-release(5)); /usr/lib/os-release stays Arch's, because
+    # the filesystem package owns it. VERSION is distro/VERSION, the release's name; BUILD_ID is this package's version.
+    sed "s/@VERSION@/$(cat "$startdir/VERSION")/; s/@BUILD@/$pkgver/" "$startdir/os-release.in" > "$pkgdir/usr/lib/wallace/os-release"
+    ln -s ../usr/lib/wallace/os-release "$pkgdir/etc/os-release"
+    mkdir -p "$pkgdir/etc/systemd/system"
+    # Hibernation would power the display processors off, which this chip does not survive. The lab's older kernels do not sleep.
+    for t in hibernate hybrid-sleep suspend-then-hibernate ${WALLACE_LAB:+sleep suspend}; do
+        ln -s /dev/null "$pkgdir/etc/systemd/system/$t.target"
+    done
+    # Loading Aurora's Secure Enclave driver writes to a store that macOS uses too: not before "wallace setup fingerprint".
+    # The others start it or wait for it.
+    for u in aurora-sep aurora-sep-identity-mirror aurora-touchid-setup aurora-touchid-boot fprintd; do
+        install -Dm644 /dev/stdin "$pkgdir/usr/lib/systemd/system/$u.service.d/10-wallace.conf" <<< $'[Unit]\nConditionPathExists=/etc/wallace/touchid'
+    done
+}

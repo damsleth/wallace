@@ -1,0 +1,64 @@
+From d82b5cb64bdcf17fcd6089293aab7ce02d830a68 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 18:27:35 +0100
+Subject: [PATCH 03/54] usb: typec: tipd: Wallace: LOCK only with a key the DT
+ gives
+
+tipd_lock_key() fell back to a key derived from the machine compatible
+("apple,j614s" gives "416J"). With it, every SN201202x/CD321x port that
+binds gets the root-writable debugfs "replug" file, which sends LOCK with
+that key (an unlock), then DISC, then LOCK again. Wallace does not
+let software unlock a port controller, so take the key only from the port's apple,debug-lock-key. No Wallace DT gives one, so on J614s no LOCK,
+DBMa, DVEn or DISC path is reachable (the inherited-connection reset and
+the debug-link rearm already need DT properties Wallace does not set; the
+debugfs "command" file needs TYPEC_TPS6598X_DEBUG_COMMANDS, kept off).
+
+tipd_board_lock_key() stays for its KUnit test.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 4ee7108ee0627db7ff57db75bbd7fbe5de2ecdd7)
+---
+ drivers/usb/typec/tipd/core.c | 17 ++++++++---------
+ 1 file changed, 8 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index 3a44f3a2cbd2..46d075297a71 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -4359,7 +4359,8 @@ static int cd321x_remove(struct tps6598x *tps)
+  * The LOCK key of the board with the machine compatible @compatible: the letter and the three
+  * digits of its board number, reversed. "apple,j414c" gives "414J", "apple,k114s" "411K".
+  */
+-VISIBLE_IF_KUNIT int tipd_board_lock_key(const char *compatible, u8 key[4])
++/* Kept for its KUnit test; Wallace's tipd_lock_key() no longer calls it. */
++VISIBLE_IF_KUNIT int __maybe_unused tipd_board_lock_key(const char *compatible, u8 key[4])
+ {
+ 	size_t len = str_has_prefix(compatible, "apple,");
+ 	const char *board = compatible + len;
+@@ -4387,19 +4388,17 @@ static int tipd_dt_lock_key(struct tps6598x *tps, u8 key[4])
+ 	return 0;
+ }
+ 
+-/* The LOCK key of an Apple controller: the one its DT gives it, or the board's. */
++/*
++ * The LOCK key of an Apple controller: only the one its DT gives it. Wallace drops the board-key
++ * fallback (tipd_board_lock_key()), so that no LOCK (unlock) reaches a port whose DT names no key:
++ * nothing may unlock it. That also removes the root-writable debugfs "replug" (LOCK, DISC).
++ */
+ static int tipd_lock_key(struct tps6598x *tps, u8 key[4])
+ {
+-	const char *machine;
+-
+ 	if (!device_is_compatible(tps->dev, "apple,sn201202x") &&
+ 	    !device_is_compatible(tps->dev, "apple,cd321x"))
+ 		return -EOPNOTSUPP;
+-	if (!tipd_dt_lock_key(tps, key))
+-		return 0;
+-	if (of_machine_read_compatible(&machine, 0))
+-		return -EOPNOTSUPP;
+-	return tipd_board_lock_key(machine, key);
++	return tipd_dt_lock_key(tps, key);
+ }
+ 
+ /*
+

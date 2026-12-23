@@ -1,0 +1,39 @@
+From 29d9fabee3b88ceee00b800a0abbba1dcf619556 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:04:25 +0100
+Subject: [PATCH 19/54] usb: typec: tipd: LDCM mitigation only for reported
+ liquid (Wallace)
+
+A port without a liquid-detection result (a failed status read, or a
+measurement that does not end) was sent the mitigation command (LDCM
+0x40). macOS sends LDCM only when liquid was detected, and with a charger
+or a dock in the port the command could drop their power. The port stays
+down without a result, as before.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 11592a534c2bae2c14dd2564b539872a23ffd36a)
+---
+ drivers/usb/typec/tipd/spmi.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index c6158349b0bd..043ad8e58e53 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -383,6 +383,15 @@ VISIBLE_IF_KUNIT int sn201202x_ldcm_set_mitigation(void *ctx, bool enable)
+ 	if (!enable && READ_ONCE(sn->atomic))
+ 		return -EAGAIN;
+ 
++	/*
++	 * Wallace: as macOS, no mitigation unless the controller reported
++	 * liquid. Without a result (a failed read, a measurement that does not
++	 * end) the callers keep the port down anyway, and the command could
++	 * drop the power of a charger or dock in the port.
++	 */
++	if (enable && !sn->ldcm_wet)
++		return 0;
++
+ 	/*
+ 	 * As macOS, which reads a dry port's status but sends it no LDCM
+ 	 * command: only a mitigation this driver requested since the
+

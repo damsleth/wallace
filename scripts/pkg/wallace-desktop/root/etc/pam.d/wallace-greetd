@@ -1,0 +1,8 @@
+#%PAM-1.0
+# The login screen (/etc/wallace/greetd.toml): greetd's own service, and the password then opens the keyring.
+# Included, not copied, because wallace-touchid puts its lines in /etc/pam.d/greetd.
+auth       include      greetd
+auth       optional     pam_gnome_keyring.so
+account    include      greetd
+session    include      greetd
+session    optional     pam_gnome_keyring.so auto_start

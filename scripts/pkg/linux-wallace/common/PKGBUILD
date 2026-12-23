@@ -1,0 +1,18 @@
+# Wallace: what every Wallace kernel package needs once per root: the boot check that modules and kernel belong together,
+# and what udev does not load by itself. Built by ../build.sh with every kernel package.
+pkgname=linux-wallace-common
+pkgver=1
+pkgrel=4
+pkgdesc="Module check and load rules for the Wallace kernels"
+url="https://github.com/damsleth/wallace"
+arch=(any)
+license=(MIT)
+depends=(kmod coreutils)
+
+package() {
+  install -Dm755 "$startdir/check" "$pkgdir/usr/lib/linux-wallace/check"
+  install -Dm644 "$startdir/linux-wallace-check.service" -t "$pkgdir/usr/lib/systemd/system"
+  mkdir -p "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../linux-wallace-check.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/"
+  install -Dm644 "$startdir/linux-wallace.conf" -t "$pkgdir/usr/lib/modprobe.d"
+}

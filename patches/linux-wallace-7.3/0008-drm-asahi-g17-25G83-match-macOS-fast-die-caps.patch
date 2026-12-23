@@ -12,7 +12,7 @@ same 110/80 C as the power configuration's fast-die block that this
 file already carries. 10100/9600 capped the target 9 C lower and left
 5 C of hysteresis instead of 30 C.
 
-Wallace rig experiment, not yet run: boot equivalence on J614s with
+Wallace experiment, not yet run: boot equivalence on J614s with
 the 26.5.2 GPU firmware.
 
 Signed-off-by: CJ Damsleth <kim@damsleth.no>

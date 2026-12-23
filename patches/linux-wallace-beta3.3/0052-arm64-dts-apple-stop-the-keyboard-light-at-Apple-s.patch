@@ -1,0 +1,278 @@
+From b90bbf6cf752fcc9c7628b1872994549ebf80d67 Mon Sep 17 00:00:00 2001
+From: Ryan Murray <ryan@aurorasilicon.org>
+Date: Wed, 23 Dec 2026 18:42:04 +1100
+Subject: [PATCH 52/54] arm64: dts: apple: stop the keyboard light at Apple's
+ duty limit
+
+Without max-duty-cycle-bp, full keyboard brightness drives the PWM at
+100 % duty. The keyboard light table in Apple's 27.2 device trees stops
+earlier: at 70 % on the J293, J313, J413, J415 and J493 and at 35 % on
+all later MacBooks. A J604 running macOS confirms how to read the
+table: 336 of 960 cycles at the top, 35 %.
+
+Set the limit for each of them. The J604 keeps its own range, and the
+J714s value moves to the M5 Pro/Max file it shares with the others.
+The brightness steps stay; each one now covers a smaller range.
+
+Signed-off-by: Ryan Murray <ryan@aurorasilicon.org>
+(cherry picked from commit bf383cd8df24140afa3788e3168b8cb34ece4481)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi        | 2 ++
+ arch/arm64/boot/dts/apple/t603x-j514-j516.dtsi        | 2 ++
+ arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi      | 2 ++
+ arch/arm64/boot/dts/apple/t604x-j614-j616.dtsi        | 2 ++
+ arch/arm64/boot/dts/apple/t6050-j714c.dts             | 2 ++
+ arch/arm64/boot/dts/apple/t6050-j714s.dts             | 5 -----
+ arch/arm64/boot/dts/apple/t6050-kbd-backlight.dtsi    | 2 ++
+ arch/arm64/boot/dts/apple/t8103-j293.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8103-j313.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8112-j413.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8112-j415.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8112-j493.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8122-j504.dts              | 2 ++
+ arch/arm64/boot/dts/apple/t8122-j613-j615.dtsi        | 2 ++
+ arch/arm64/boot/dts/apple/t8132-laptop.dtsi           | 2 ++
+ arch/arm64/boot/dts/apple/t8142-j704-peripherals.dtsi | 2 ++
+ arch/arm64/boot/dts/apple/t8142-j813-peripherals.dtsi | 2 ++
+ arch/arm64/boot/dts/apple/t8152-j804.dts              | 2 ++
+ 18 files changed, 34 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi b/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
+index 183ec8c18209..946c9571f3c8 100644
+--- a/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
++++ b/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
+@@ -90,6 +90,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t603x-j514-j516.dtsi b/arch/arm64/boot/dts/apple/t603x-j514-j516.dtsi
+index 70acd13c5672..758458d4da9f 100644
+--- a/arch/arm64/boot/dts/apple/t603x-j514-j516.dtsi
++++ b/arch/arm64/boot/dts/apple/t603x-j514-j516.dtsi
+@@ -72,6 +72,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+index 9b8b93870902..bc0bec8dc710 100644
+--- a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
++++ b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+@@ -2349,6 +2349,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t604x-j614-j616.dtsi b/arch/arm64/boot/dts/apple/t604x-j614-j616.dtsi
+index f839e1144491..648cfc077372 100644
+--- a/arch/arm64/boot/dts/apple/t604x-j614-j616.dtsi
++++ b/arch/arm64/boot/dts/apple/t604x-j614-j616.dtsi
+@@ -165,6 +165,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 		};
+ 	};
+ };
+diff --git a/arch/arm64/boot/dts/apple/t6050-j714c.dts b/arch/arm64/boot/dts/apple/t6050-j714c.dts
+index c30722c4b15d..92f295a593a4 100644
+--- a/arch/arm64/boot/dts/apple/t6050-j714c.dts
++++ b/arch/arm64/boot/dts/apple/t6050-j714c.dts
+@@ -217,6 +217,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t6050-j714s.dts b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+index 467dca56f753..d1edef1d5efc 100644
+--- a/arch/arm64/boot/dts/apple/t6050-j714s.dts
++++ b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+@@ -206,11 +206,6 @@
+ 
+ #include "t6050-kbd-backlight.dtsi"
+ 
+-&kbd_led {
+-	/* The J714s ADT pwm0/kbd-backlight brightness scale tops out at 35%. */
+-	max-duty-cycle-bp = <3500>;
+-};
+-
+ /* The MTP and its DockChannel FIFO, which carry the keyboard and trackpad */
+ &mtp_mbox {
+ 	status = "okay";
+diff --git a/arch/arm64/boot/dts/apple/t6050-kbd-backlight.dtsi b/arch/arm64/boot/dts/apple/t6050-kbd-backlight.dtsi
+index fd0a98986aae..abfde40ac031 100644
+--- a/arch/arm64/boot/dts/apple/t6050-kbd-backlight.dtsi
++++ b/arch/arm64/boot/dts/apple/t6050-kbd-backlight.dtsi
+@@ -18,6 +18,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8103-j293.dts b/arch/arm64/boot/dts/apple/t8103-j293.dts
+index 4321c5473da1..1d39deff5803 100644
+--- a/arch/arm64/boot/dts/apple/t8103-j293.dts
++++ b/arch/arm64/boot/dts/apple/t8103-j293.dts
+@@ -35,6 +35,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 70 % duty */
++			max-duty-cycle-bp = <7000>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8103-j313.dts b/arch/arm64/boot/dts/apple/t8103-j313.dts
+index b0a14e5e13e8..4e372b3b4313 100644
+--- a/arch/arm64/boot/dts/apple/t8103-j313.dts
++++ b/arch/arm64/boot/dts/apple/t8103-j313.dts
+@@ -31,6 +31,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 70 % duty */
++			max-duty-cycle-bp = <7000>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8112-j413.dts b/arch/arm64/boot/dts/apple/t8112-j413.dts
+index 5924f44de3f5..65b0d87baa5d 100644
+--- a/arch/arm64/boot/dts/apple/t8112-j413.dts
++++ b/arch/arm64/boot/dts/apple/t8112-j413.dts
+@@ -35,6 +35,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 70 % duty */
++			max-duty-cycle-bp = <7000>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8112-j415.dts b/arch/arm64/boot/dts/apple/t8112-j415.dts
+index d5646f601a72..09abc33a7b82 100644
+--- a/arch/arm64/boot/dts/apple/t8112-j415.dts
++++ b/arch/arm64/boot/dts/apple/t8112-j415.dts
+@@ -33,6 +33,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 70 % duty */
++			max-duty-cycle-bp = <7000>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8112-j493.dts b/arch/arm64/boot/dts/apple/t8112-j493.dts
+index 166c104cd235..3815bc26a98d 100644
+--- a/arch/arm64/boot/dts/apple/t8112-j493.dts
++++ b/arch/arm64/boot/dts/apple/t8112-j493.dts
+@@ -38,6 +38,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 70 % duty */
++			max-duty-cycle-bp = <7000>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8122-j504.dts b/arch/arm64/boot/dts/apple/t8122-j504.dts
+index 692012951858..4d5be7806b00 100644
+--- a/arch/arm64/boot/dts/apple/t8122-j504.dts
++++ b/arch/arm64/boot/dts/apple/t8122-j504.dts
+@@ -33,6 +33,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8122-j613-j615.dtsi b/arch/arm64/boot/dts/apple/t8122-j613-j615.dtsi
+index a47e4e9509b3..855ab5b39854 100644
+--- a/arch/arm64/boot/dts/apple/t8122-j613-j615.dtsi
++++ b/arch/arm64/boot/dts/apple/t8122-j613-j615.dtsi
+@@ -30,6 +30,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8132-laptop.dtsi b/arch/arm64/boot/dts/apple/t8132-laptop.dtsi
+index aa394f505ca2..1be41a5ddb40 100644
+--- a/arch/arm64/boot/dts/apple/t8132-laptop.dtsi
++++ b/arch/arm64/boot/dts/apple/t8132-laptop.dtsi
+@@ -66,6 +66,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8142-j704-peripherals.dtsi b/arch/arm64/boot/dts/apple/t8142-j704-peripherals.dtsi
+index 3dfbb02c115e..dc291daeb68b 100644
+--- a/arch/arm64/boot/dts/apple/t8142-j704-peripherals.dtsi
++++ b/arch/arm64/boot/dts/apple/t8142-j704-peripherals.dtsi
+@@ -27,6 +27,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-brightness = <127>;
+ 			default-state = "on";
+ 		};
+diff --git a/arch/arm64/boot/dts/apple/t8142-j813-peripherals.dtsi b/arch/arm64/boot/dts/apple/t8142-j813-peripherals.dtsi
+index c9038be7707c..0a475e9e525f 100644
+--- a/arch/arm64/boot/dts/apple/t8142-j813-peripherals.dtsi
++++ b/arch/arm64/boot/dts/apple/t8142-j813-peripherals.dtsi
+@@ -24,6 +24,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+diff --git a/arch/arm64/boot/dts/apple/t8152-j804.dts b/arch/arm64/boot/dts/apple/t8152-j804.dts
+index 54051cf3b8ab..b9d8115b0e7a 100644
+--- a/arch/arm64/boot/dts/apple/t8152-j804.dts
++++ b/arch/arm64/boot/dts/apple/t8152-j804.dts
+@@ -54,6 +54,8 @@
+ 			function = LED_FUNCTION_KBD_BACKLIGHT;
+ 			color = <LED_COLOR_ID_WHITE>;
+ 			max-brightness = <255>;
++			/* Apple's brightness table tops out at 35 % duty */
++			max-duty-cycle-bp = <3500>;
+ 			default-state = "keep";
+ 		};
+ 	};
+

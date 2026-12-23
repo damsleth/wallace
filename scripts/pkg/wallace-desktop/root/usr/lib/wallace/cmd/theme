@@ -1,0 +1,27 @@
+#!/bin/sh
+# wallace theme     dark, light or toggle: the colours of the desktop. Without a word it says which theme is on
+# The desktop setting color-scheme decides, which other programs read and set too: prefer-light is light, anything else is
+# dark. wallace-session waits for a change of it and runs "wallace theme apply" for the programs that need telling.
+# The colours: /usr/share/wallace/themes.
+set -eu
+G=org.gnome.desktop.interface
+now() { if [ "$(gsettings get $G color-scheme)" = "'prefer-light'" ]; then echo light; else echo dark; fi; }
+case ${1:-} in
+    '') now ;;
+    dark|light) gsettings set $G color-scheme "prefer-$1" ;;
+    toggle) if [ "$(now)" = dark ]; then exec "$0" light; else exec "$0" dark; fi ;;
+    apply)
+        t=$(now); D=$HOME/.local/state/wallace   # not XDG_STATE_HOME: niri, mako and fuzzel only know ~
+        mkdir -p "$D"
+        ln -sfn "/usr/share/wallace/themes/$t" "$D/theme.new"; mv -T "$D/theme.new" "$D/theme"
+        # GTK 3 programs go by the theme's name alone. A theme of the user's own choice stays.
+        gtk=Adwaita-dark; [ $t = dark ] || gtk=Adwaita
+        case $(gsettings get $G gtk-theme) in "'$gtk'") ;; "'Adwaita'"|"'Adwaita-dark'") gsettings set $G gtk-theme $gtk ;; esac
+        # niri sees the new link by itself, and fuzzel reads it when it starts.
+        u=$(id -u)
+        pkill -USR1 -u "$u" -x kitty || :
+        pkill -USR2 -u "$u" -x waybar || :
+        # Only a running mako: makoctl would have D-Bus start one, without Wallace's configuration.
+        ! pgrep -u "$u" -x mako >/dev/null || makoctl reload ;;
+    *) sed -n '2s/^# //p' "$0" >&2; exit 2 ;;
+esac

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0+ OR MIT
 /*
- * Suspend track (5060): e1221-av plus what one chainloaded boot needs to run several s2idle tests. Build only on
+ * Suspend track: e1221-av plus what one chainloaded boot needs to run several s2idle tests. Build only on
  * kernel branch wallace/track-suspend-20261221 (not published) or later (the av carries, the rtc-apple-pmu picks and its bind
  * gate), with CONFIG_RTC_DRV_APPLE_PMU=y and CONFIG_PM_DEBUG=y.
  *
- * 1. cpuidle on (as w5/2024): on T6040 both states are WFI and nothing writes CYC_OVRD, but only a cpuidle state
+ * 1. cpuidle on: on T6040 both states are WFI and nothing writes CYC_OVRD, but only a cpuidle state
  *    with enter_s2idle reaches tick_freeze(), so without it timekeeping runs through the freeze and the CPUs keep
  *    taking ticks.
  * 2. nub-spmi0 without the power domain t6040-j614s-wallace.dts gave it: ps_nub_spmi0 is disabled in the tag's

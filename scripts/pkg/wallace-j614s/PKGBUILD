@@ -1,0 +1,20 @@
+# Wallace Linux: what is specific to the MacBook Pro 14" M4 Pro (J614s): Wi-Fi, regulatory domain, charge limit, no raw
+# speaker device, no mounting of the internal disk. The Apple firmware is not here and not in any package.
+# Power profiles come from a daemon that talks power-profiles-daemon's D-Bus language: that daemon itself in an image, where
+# aurora-power-budget caps the CPU clocks per profile, or tuned-ppd with tuned profiles of your own.
+# Not both: each would write scaling_max_freq over the other.
+pkgname=wallace-j614s
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace Linux settings for the MacBook Pro 14-inch M4 Pro (J614s)"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(wallace-release python networkmanager wpa_supplicant iw wireless-regdb bluez bluez-utils power-profiles-daemon upower
+    wireplumber udisks2 mesa vulkan-aurora)
+install=wallace-j614s.install
+backup=(etc/udev/rules.d/61-wallace-charge-limit.rules etc/UPower/UPower.conf.d/10-wallace.conf)
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+}

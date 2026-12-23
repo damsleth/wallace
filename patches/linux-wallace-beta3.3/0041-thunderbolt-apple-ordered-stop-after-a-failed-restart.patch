@@ -1,0 +1,38 @@
+From 962fe56e96e3f1db2f8a5d0ab295a87783542e49 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 18:07:57 +0100
+Subject: [PATCH 41/54] thunderbolt: apple: ordered stop after a failed restart
+ at a wake (Wallace)
+
+beta3.1 no longer panics when a router's co-processor does not restart at a
+wake. It stops the mailbox, sets rtk_off and restarts the port, and
+apple_cio_stop() then skips the co-processor's power-off. The ordered stop
+of T6040 does not go through that code: it would ask a stopped mailbox and
+wait 20 s for an answer that cannot come.
+
+Fail the ordered stop at once in that state. The outcome is the same as
+after the wait: the CPU may run and cannot be asked to stop, so its power
+stays on and the port is off until a reboot.
+
+Not run on hardware.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/thunderbolt/apple.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+index efe77619f50a..2cc0f77c0fb5 100644
+--- a/drivers/thunderbolt/apple.c
++++ b/drivers/thunderbolt/apple.c
+@@ -4189,6 +4189,9 @@ static int apple_cio_ordered_off(struct apple_cio *acio)
+ 	/* An ERR_PTR: the CIO reset may have started the CPU, but there is no RTKit to stop it. */
+ 	if (!ret && IS_ERR(acio->rtk))
+ 		ret = PTR_ERR(acio->rtk);
++	/* After a failed restart at a wake the CPU may run too, and its mailbox is off. */
++	if (!ret && READ_ONCE(acio->rtk_off))
++		ret = -ENOTCONN;
+ 	if (!ret && acio->rtk) {
+ 		ret = apple_rtkit_poweroff(acio->rtk);
+ 		if (ret)
+

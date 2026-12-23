@@ -1,0 +1,8 @@
+{
+  "policies": {
+    "Preferences": {
+      "media.webrtc.camera.allow-pipewire": { "Value": true, "Status": "default" },
+      "media.hardware-video-decoding.force-enabled": { "Value": true, "Status": "default" }
+    }
+  }
+}

@@ -1,0 +1,151 @@
+From b1e9eb9c6b4318583844a29ec44580a03d1527bc Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 03:19:41 +0100
+Subject: [PATCH 42/54] drm/apple: T6040: display processors keep running in
+ s2idle (Wallace)
+
+Ported from 612640c4dc18 ("drm/apple, soc: apple: display-gate: s2idle with
+the external display"), its appledrm part, to beta3.1.
+
+apple,sleep-host-stop is no longer used: none of the apple,display-power
+words is mapped, so neither a screen-off nor a sleep nor hibernation can
+write a DISP or DISPEXT power word. PMGR 0x350 (DISPEXT0_CPU) is among them
+and must never be written on T6040. A firmware sleep and hibernation, which
+need the processors stopped, are refused. The display crossbar sits in the
+port's USB power domain, which nothing held: it goes on the wakeup path with
+the PHY, or the running HDMI link loses its clocks at noirq.
+
+Differs from the original:
+- appledrm.sleep_power_off=1 is refused with a message, as in the later
+  5c630594d660. The original let it map the power words, but that path is
+  incomplete on T6040 and is the one that reaches 0x350.
+- dcp_t6041_map_power() and dcp_t6041_host_release() have no caller left and
+  are marked __maybe_unused, as in 5c630594d660, instead of being removed.
+- beta3.1 stops some external processors for a sleep and may leave their PHY
+  to genpd (hw.sleep_13_5). T6041 has no such stop. The crossbar hold comes
+  before that choice, so it does not depend on it.
+- The display-gate part is left out: that driver is not on this base.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/apple/dcp-fabric.c | 17 ++++++++++++++
+ drivers/gpu/drm/apple/dcp-fabric.h |  1 +
+ drivers/gpu/drm/apple/dcp.c        | 36 +++++++++++++++++-------------
+ 3 files changed, 38 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.c b/drivers/gpu/drm/apple/dcp-fabric.c
+index 7af1e20004d6..4a500417984e 100644
+--- a/drivers/gpu/drm/apple/dcp-fabric.c
++++ b/drivers/gpu/drm/apple/dcp-fabric.c
+@@ -6389,6 +6389,23 @@ void dcp_sleep_hold_phys(struct apple_dcp *dcp)
+ 		dcp_phy_set_wakeup_path(route->phy);
+ }
+ 
++/*
++ * Wallace: the crossbar between that firmware and the PHY sits in the port's USB domain, not in
++ * the PHY's. Cut at noirq it loses the link clocks under the running link: keep it as well.
++ */
++void dcp_sleep_hold_xbars(struct apple_dcp *dcp)
++{
++	struct mux_control *xbar[2];
++	unsigned int i;
++
++	guard(mutex)(&dcp_typec_fabric_lock);
++	xbar[0] = dcp->xbar;
++	xbar[1] = dcp->fixed_xbar;
++	for (i = 0; i < ARRAY_SIZE(xbar); i++)
++		if (!IS_ERR_OR_NULL(xbar[i]) && xbar[i]->chip->dev.parent)
++			device_set_wakeup_path(xbar[i]->chip->dev.parent);
++}
++
+ /*
+  * A sleep that reaches its commit powers the crossbar off. Take the output of a direct
+  * route down while it still has power, as a released display's is, and select it again
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.h b/drivers/gpu/drm/apple/dcp-fabric.h
+index 0ea233e196f3..f862bbeeec72 100644
+--- a/drivers/gpu/drm/apple/dcp-fabric.h
++++ b/drivers/gpu/drm/apple/dcp-fabric.h
+@@ -165,6 +165,7 @@ static inline bool dcp_typec_routes_available(const struct device_node *routes)
+ 
+ int dcp_register_typec_routes(struct apple_dcp *dcp);
+ void dcp_sleep_hold_phys(struct apple_dcp *dcp);
++void dcp_sleep_hold_xbars(struct apple_dcp *dcp);
+ void dcp_typec_route_park(struct apple_dcp *dcp);
+ void dcp_typec_route_unpark(struct apple_dcp *dcp);
+ int dcp_fabric_sleep_release(struct apple_dcp *dcp, s64 ms[2]);
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 98b628f750da..15b4f74bc64c 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -903,6 +903,17 @@ static bool t6041_ext_idle;
+ module_param(t6041_ext_idle, bool, 0444);
+ MODULE_PARM_DESC(t6041_ext_idle, "Power off idle T6041 firmware-27 external displays");
+ 
++/*
++ * Wallace: apple,sleep-host-stop is not used. Nothing of apple,display-power is mapped, so no path
++ * of this driver can reach a DISP or DISPEXT power word, PMGR 0x350 (DISPEXT0_CPU) included: the
++ * display processors and their domains run through a suspend-to-idle, and DPMS only powers the
++ * pipe off. The full power-off is unfinished on T6040, so the parameter refuses.
++ */
++static bool sleep_power_off;
++module_param(sleep_power_off, bool, 0444);
++MODULE_PARM_DESC(sleep_power_off,
++		 "Power the display processors off in system sleep: experimental and incomplete, refused");
++
+ #define DCP_EXT_IDLE_OFF_DELAY_MS	5000U
+ static struct platform_driver apple_platform_driver;
+ static bool dcp_s2r_ext_capable(struct apple_dcp *dcp);
+@@ -10870,7 +10881,7 @@ static bool dcp_t6041_internal_down;
+ static bool dcp_t6041_internal_words;
+ static bool dcp_t6041_s2idle_down;
+ 
+-static void dcp_t6041_host_release(void *data)
++static void __maybe_unused dcp_t6041_host_release(void *data)
+ {
+ 	struct apple_dcp *dcp = data;
+ 
+@@ -11129,7 +11140,8 @@ static const struct of_device_id dcp_display_power_of_match[] = {
+ 	{ }
+ };
+ 
+-static int dcp_t6041_map_power(struct apple_dcp *dcp)
++/* Wallace: no caller, see sleep_power_off. */
++static int __maybe_unused dcp_t6041_map_power(struct apple_dcp *dcp)
+ {
+ 	struct device *dev = dcp->dev;
+ 	struct device_node *np __free(device_node) =
+@@ -11693,20 +11705,11 @@ static int dcp_platform_probe_pipe(struct platform_device *pdev)
+ 	if (of_property_read_bool(dev->of_node, "apple,typec-hybrid-first"))
+ 		dcp_typec_hybrid_first_dt();
+ 	if (of_property_read_bool(dev->of_node, "apple,sleep-host-stop")) {
+-		ret = dcp_t6041_map_power(dcp);
+-		if (ret) {
+-			dev_err(dev,
+-				"apple,display-power unusable (%d): host-driven sleep disabled\n",
+-				ret);
+-			WRITE_ONCE(dcp_sleep_host_stop_missing, true);
+-		} else {
+-			dcp->sleep_host_stop = true;
+-			WRITE_ONCE(dcp_t6041_host, dcp);
+-			WRITE_ONCE(dcp_sleep_host_stop, true);
+-			ret = devm_add_action_or_reset(dev, dcp_t6041_host_release, dcp);
+-			if (ret)
+-				return ret;
+-		}
++		if (sleep_power_off)
++			dev_warn(dev, "sleep_power_off=1 refused: experimental and incomplete\n");
++		dev_info(dev, "display processors keep running in system sleep\n");
++		/* A sleep that needs them stopped (firmware sleep, hibernation) is refused. */
++		WRITE_ONCE(dcp_sleep_host_stop_missing, true);
+ 	}
+ 	of_property_read_u32(dev->of_node, "apple,dptx-phy", &dcp->dptx_phy);
+ 	of_property_read_u32(dev->of_node, "apple,dptx-die", &dcp->dptx_die);
+@@ -17535,6 +17538,7 @@ static int dcp_platform_suspend(struct device *dev)
+ 	 */
+ 	dcp->sleep_fw_runs = true;
+ 	device_set_wakeup_path(dev);
++	dcp_sleep_hold_xbars(dcp);
+ 	/*
+ 	 * An external processor stopped for the sleep gives its link back first (see
+ 	 * dcp_sleep_13_5_stop()), and a link given back drives no PHY: its power is left
+

@@ -1,0 +1,10 @@
+// Wallace Linux. ~/.config/fastfetch/config.jsonc overrides this file.
+{
+    "logo": { "type": "file-raw", "source": "/usr/share/wallace/logo.ans", "width": 30, "height": 20, "padding": { "top": 1, "left": 2, "right": 4 } },
+    "display": { "disableLinewrap": true, "separator": "  ", "color": { "keys": "bright_green", "title": "default" } },
+    "modules": [
+        "break", "title", "separator",
+        "os", "host", { "type": "kernel", "format": "{release}" }, "uptime", "packages", "shell", { "type": "display", "key": "Display", "compactType": "original-with-refresh-rate" }, "wm", "terminal", "cpu", "gpu", "memory", "disk", "battery", "locale",
+        "break", "colors"
+    ]
+}

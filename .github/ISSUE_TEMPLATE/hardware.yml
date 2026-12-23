@@ -1,0 +1,55 @@
+name: Hardware report
+description: What works or fails on a 14-inch MacBook Pro with M4 Pro (Mac16,8)
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Leave out serial numbers, MAC addresses, Wi-Fi names and passwords, Apple firmware files and anything taken from macOS,
+        in logs too.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Processor
+        - Internal SSD
+        - Graphics
+        - Built-in display
+        - Keyboard or trackpad
+        - Wi-Fi
+        - Bluetooth
+        - Headphones
+        - Speakers
+        - Microphones
+        - HDMI display
+        - USB-C, docks or charging
+        - Touch ID
+        - Sleep
+        - Camera
+        - Video decoding
+        - SD card
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works
+        - Works partly
+        - Fails
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release or commit
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How did you check it?
+    validations:
+      required: true

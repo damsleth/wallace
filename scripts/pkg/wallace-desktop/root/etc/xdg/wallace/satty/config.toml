@@ -1,0 +1,5 @@
+# Wallace Linux: drawing on a screenshot ("wallace annotate"). Settings in ~/.config/satty/config.toml win one by one.
+[general]
+copy-command = "wl-copy"
+output-filename = "~/Pictures/Screenshots/Annotated from %Y-%m-%d %H-%M-%S.png"
+early-exit = true

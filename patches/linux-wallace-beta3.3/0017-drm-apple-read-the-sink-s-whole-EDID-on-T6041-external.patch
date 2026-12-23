@@ -1,0 +1,286 @@
+From a9bda4b96a8afb8d4090b6fd100129da38e96c81 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:00:48 +0100
+Subject: [PATCH 17/54] drm/apple: read the sink's whole EDID on T6041 external
+ processors (Wallace)
+
+With firmware 26.x userspace got 128 bytes that Linux makes from the
+firmware's mode list: the EDID reader looks for dcpav-service-epic on
+endpoint 0x28, and these processors announce it on 0x2a, where only the HDR
+metadata was bound.
+
+Publish that service for the EDID read too and send macOS's CopyEDID
+(group 1, command 7) with room for 15 extension blocks. Check the status at
++0x10 and every block's checksum. After a failed call the EDID comes from the
+mode list as before, and the call is not repeated in this boot.
+appledrm.sink_edid=0 turns it off.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 55ac572046c50958b771979878364c1d2309bf39)
+---
+ drivers/gpu/drm/apple/dcp.c                   | 20 ++++-
+ .../drm/apple/epic/dpavserv-desktop-edid.h    | 61 +++++++++++++
+ drivers/gpu/drm/apple/epic/dpavservep.c       | 86 ++++++++++++++++++-
+ drivers/gpu/drm/apple/epic/dpavservep.h       |  6 ++
+ 4 files changed, 169 insertions(+), 4 deletions(-)
+ create mode 100644 drivers/gpu/drm/apple/epic/dpavserv-desktop-edid.h
+
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index f5ff5621245e..866e88da88ed 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -873,6 +873,14 @@ module_param(notify_clients_form, int, 0644);
+ MODULE_PARM_DESC(notify_clients_form,
+ 		 "H17 update_notify_clients_dcp: 0 client numbers (default), 1 client flags, 9 states, 2 client flags, 14 states");
+ 
++/*
++ * Wallace: read the sink's whole EDID on the T6041 external processors
++ * (firmware 26.x), dcpavserv_read_edid_desktop(). 0: the mode list's 128 bytes.
++ */
++static bool sink_edid = true;
++module_param(sink_edid, bool, 0444);
++MODULE_PARM_DESC(sink_edid, "Read the full EDID of an external display on T6041 (default: on)");
++
+ static bool unstable_edid = true;
+ module_param(unstable_edid, bool, 0644);
+ MODULE_PARM_DESC(unstable_edid, "Enable unstable EDID retrival support");
+@@ -6223,11 +6231,19 @@ static const struct apple_epic_service_ops dcp_compact_aux_ops[] = {
+ 	{},
+ };
+ 
+-/* The DCPAV service of an external processor: HDR10 static metadata. */
++/* The DCPAV service of an external processor: HDR10 static metadata and the sink's EDID. */
+ static void dcp_av_service_init(struct apple_epic_service *service,
+ 				const char *name, const char *class, s64 unit)
+ {
+ 	dcp_hdr_service_bind(service);
++	if (sink_edid)
++		dcpavserv_desktop_publish(service);
++}
++
++static void dcp_av_service_teardown(struct apple_epic_service *service)
++{
++	dcp_hdr_service_unbind(service);
++	dcpavserv_desktop_retire(service);
+ }
+ 
+ static const struct apple_epic_service_ops dcp_ext_av_service_ops[] = {
+@@ -6235,7 +6251,7 @@ static const struct apple_epic_service_ops dcp_ext_av_service_ops[] = {
+ 		.name = "dcpav-service-epic",
+ 		.reusable = true,
+ 		.init = dcp_av_service_init,
+-		.teardown = dcp_hdr_service_unbind,
++		.teardown = dcp_av_service_teardown,
+ 	},
+ 	{
+ 		.name = "*",
+diff --git a/drivers/gpu/drm/apple/epic/dpavserv-desktop-edid.h b/drivers/gpu/drm/apple/epic/dpavserv-desktop-edid.h
+new file mode 100644
+index 000000000000..bcd8ff50f6e0
+--- /dev/null
++++ b/drivers/gpu/drm/apple/epic/dpavserv-desktop-edid.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0-only OR MIT */
++#ifndef APPLE_DPAVSERV_DESKTOP_EDID_H
++#define APPLE_DPAVSERV_DESKTOP_EDID_H
++
++#include "dpavserv-edid.h"
++
++/* IOReturn: the reply does not fit the buffer that was offered */
++#define DPAV_STATUS_TOO_SMALL 0xe00002bdU
++
++/*
++ * The CopyEDID reply of the T6041 external processors on firmware 26.x: an
++ * IOReturn status at +0x10, the used length at +0x20 and the EDID from +0x30.
++ * Other firmware puts EDID_LEADING_DATA_SIZE bytes before the first block, so
++ * take the block 0 header at either place. Only whole blocks that arrived, as
++ * many as block 0 announces, each with its checksum. -ENODATA: no usable EDID,
++ * but there may be one on another try.
++ */
++static inline int dpavserv_desktop_edid(const void *response, size_t received,
++					size_t capacity, const u8 **edid, size_t *edid_size,
++					u32 *status)
++{
++	static const u8 header[] = { 0, 255, 255, 255, 255, 255, 255, 0 };
++	const u8 *p = response;
++	size_t length, offset, i;
++	u64 used;
++
++	*status = 0;
++	if (received < DPAV_EDID_HEADER_SIZE)
++		return -EIO;
++	*status = (u32)afkv2_get64(p + 0x10);
++	if (*status)
++		return *status == DPAV_STATUS_TOO_SMALL ? -EMSGSIZE : -EIO;
++	used = afkv2_get64(p + 0x20);
++	if (!used)
++		return -ENODATA;
++	if (used > capacity || used > received - DPAV_EDID_HEADER_SIZE)
++		return -EIO;
++	p += DPAV_EDID_HEADER_SIZE;
++	length = used;
++	if (length >= sizeof(header) && memcmp(p, header, sizeof(header))) {
++		p += EDID_LEADING_DATA_SIZE;
++		length -= EDID_LEADING_DATA_SIZE;
++	}
++	if (length < EDID_BLOCK_SIZE || length % EDID_BLOCK_SIZE ||
++	    memcmp(p, header, sizeof(header)) ||
++	    ((size_t)p[126] + 1) * EDID_BLOCK_SIZE > length)
++		return -ENODATA;
++	for (offset = 0; offset < length; offset += EDID_BLOCK_SIZE) {
++		u8 sum = 0;
++
++		for (i = 0; i < EDID_BLOCK_SIZE; i++)
++			sum += p[offset + i];
++		if (sum)
++			return -ENODATA;
++	}
++	*edid = p;
++	*edid_size = length;
++	return 0;
++}
++
++#endif
+diff --git a/drivers/gpu/drm/apple/epic/dpavservep.c b/drivers/gpu/drm/apple/epic/dpavservep.c
+index 477ed38ac59c..5c83215083b6 100644
+--- a/drivers/gpu/drm/apple/epic/dpavservep.c
++++ b/drivers/gpu/drm/apple/epic/dpavservep.c
+@@ -3,6 +3,7 @@
+ 
+ #include "dpavservep.h"
+ #include "dpavserv-edid.h"
++#include "dpavserv-desktop-edid.h"
+ #include "dpavserv-ddc.h"
+ 
+ #define EDID_EXT_BLOCK_COUNT_OFFSET 0x7E
+@@ -266,6 +267,45 @@ static void dcpavserv_teardown(struct apple_epic_service *service)
+ 		afk_service_put(service);
+ }
+ 
++/*
++ * Wallace: the DCPAV service of a T6041 external processor on firmware 26.x.
++ * It is on endpoint 0x2a, which dcp_start_desktop_external() starts for the
++ * HDR metadata, not on dpavservep_init()'s, so publish it here for the EDID
++ * read as well. The firmware announces it again after every poweron, for the
++ * same sink: only a connector without the sink's EDID is probed again.
++ */
++void dcpavserv_desktop_publish(struct apple_epic_service *service)
++{
++	struct apple_dcp *dcp = service->ep->dcp;
++	struct apple_connector *connector = READ_ONCE(dcp->connector);
++	struct apple_epic_service *old;
++
++	scoped_guard(mutex, &dcp->dcpavserv.lock) {
++		old = dcp->dcpavserv.service;
++		dcp->dcpavserv.service = afk_service_get(service);
++		dcp->dcpavserv.enabled = !!dcp->dcpavserv.service;
++		dcp->dcpavserv.epoch++;
++	}
++	if (old)
++		afk_service_put(old);
++	if (connector && !READ_ONCE(connector->drm_edid))
++		dcpavserv_notify_edid(service);
++}
++
++void dcpavserv_desktop_retire(struct apple_epic_service *service)
++{
++	struct apple_dcp *dcp = service->ep->dcp;
++
++	scoped_guard(mutex, &dcp->dcpavserv.lock) {
++		if (dcp->dcpavserv.service != service)
++			return;
++		dcp->dcpavserv.service = NULL;
++		dcp->dcpavserv.enabled = false;
++		dcp->dcpavserv.epoch++;
++	}
++	afk_service_put(service);
++}
++
+ void dpavservep_detach(struct apple_dcp *dcp)
+ {
+ 	struct apple_epic_service *service;
+@@ -650,6 +690,45 @@ static const struct drm_edid *dcpavserv_read_edid_inline(struct apple_epic_servi
+ 	return drm_edid_alloc(resp->data + EDID_LEADING_DATA_SIZE, edid_size);
+ }
+ 
++/*
++ * Wallace: the T6041 external processors on firmware 26.x (compact EPIC). A
++ * failed call is not repeated in this boot: the endpoint may be unusable after
++ * it, and the caller falls back to the EDID derived from the mode list.
++ */
++static const struct drm_edid *dcpavserv_read_edid_desktop(struct apple_epic_service *service)
++{
++	struct apple_dcp *dcp = service->ep->dcp;
++	struct dpavserv_copy_edid_cmd cmd = { .max_size = cpu_to_le64(EDID_COMPACT_BUF_SIZE) };
++	size_t resp_size = sizeof(struct dpavserv_copy_edid_resp) + EDID_COMPACT_BUF_SIZE;
++	void *resp __free(kfree) = kzalloc(resp_size, GFP_KERNEL);
++	size_t received = 0, size;
++	const u8 *edid;
++	u32 status = 0;
++	int ret;
++
++	if (READ_ONCE(dcp->dcpavserv.desktop_failed))
++		return ERR_PTR(-ENODEV);
++	if (!resp)
++		return ERR_PTR(-ENOMEM);
++	ret = afk_service_call_with_reply_len(service, 1, 7, &cmd, sizeof(cmd),
++					      EDID_COMPACT_BUF_SIZE, resp, resp_size, 0,
++					      &received);
++	if (!ret)
++		ret = dpavserv_desktop_edid(resp, received, EDID_COMPACT_BUF_SIZE,
++					    &edid, &size, &status);
++	/* -ENODATA: the sink is not read yet, the caller asks again a few times. */
++	if (ret == -ENODATA || ret == -ENODEV)
++		return ERR_PTR(ret);
++	if (ret) {
++		dev_warn(dcp->dev, "CopyEDID failed: %d, status %#x, %zu bytes; EDID from the mode list\n",
++			 ret, status, received);
++		WRITE_ONCE(dcp->dcpavserv.desktop_failed, true);
++		return ERR_PTR(-ENODEV);
++	}
++	dev_info(dcp->dev, "sink EDID: %zu blocks\n", size / EDID_BLOCK_SIZE);
++	return drm_edid_alloc(edid, size);
++}
++
+ /*
+  * The sink's EDID through @service, a dcpav-service-epic its caller keeps
+  * pinned, for a driver that tracks the service itself (the M4 external DCP,
+@@ -792,8 +871,11 @@ const struct drm_edid *dcpavserv_copy_edid(struct apple_dcp *dcp, u64 generation
+ 			dev_warn(dcp->dev, "DCPAVSERV: AV client not opened: %d\n", ret);
+ 	}
+ 
+-	edid = service->ep->wire_v2 ? dcpavserv_read_edid_inline(service) :
+-		dcpavserv_read_edid_legacy(service);
++	if (dcp->desktop)
++		edid = dcpavserv_read_edid_desktop(service);
++	else
++		edid = service->ep->wire_v2 ? dcpavserv_read_edid_inline(service) :
++			dcpavserv_read_edid_legacy(service);
+ 	/* The 14.7 external role: every block's header and checksum. */
+ 	if ((v14_7_ext || dcp_is_ext26(dcp)) && !IS_ERR(edid) && !drm_edid_valid(edid)) {
+ 		dev_warn(dcp->dev, "DCPAVSERV: the sink's EDID is not valid\n");
+diff --git a/drivers/gpu/drm/apple/epic/dpavservep.h b/drivers/gpu/drm/apple/epic/dpavservep.h
+index 9bce88a900a8..022e7d0ecc2a 100644
+--- a/drivers/gpu/drm/apple/epic/dpavservep.h
++++ b/drivers/gpu/drm/apple/epic/dpavservep.h
+@@ -23,6 +23,8 @@ struct dcpavserv {
+ 	struct completion enable_completion;
+ 	/* Legacy start without a discovery wait: re-probe on the first announcement. */
+ 	bool late_notify;
++	/* Wallace: CopyEDID failed on a T6041 external processor, not asked again. */
++	bool desktop_failed;
+ 	u32 unit;
+ 	struct apple_epic_service *service;
+ 	/*
+@@ -67,6 +69,10 @@ void dcpavserv_v14_close(struct apple_dcp *dcp);
+ /* Its Terminate work; set up once with the DCP (dcp_platform_probe_pipe()). */
+ void dcpavserv_close_work(struct work_struct *work);
+ 
++/* Wallace: the service on endpoint 0x2a of the T6041 external processors, firmware 26.x */
++void dcpavserv_desktop_publish(struct apple_epic_service *service);
++void dcpavserv_desktop_retire(struct apple_epic_service *service);
++
+ const struct drm_edid *dcpavserv_read_edid(struct apple_epic_service *service);
+ bool dcpavserv_edid_current(struct apple_dcp *dcp, u64 generation);
+ bool dcpavserv_edid_service_current(struct apple_dcp *dcp, u64 epoch);
+

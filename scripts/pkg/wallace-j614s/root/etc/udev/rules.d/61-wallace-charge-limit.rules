@@ -1,0 +1,3 @@
+# Battery charge limit 80 %. Empty this file for 100 %. Only on "add", once per boot: "change" fires on
+# every gauge update and would rewrite the SMC key each time.
+ACTION=="add", SUBSYSTEM=="power_supply", ATTR{type}=="Battery", TEST=="charge_control_end_threshold", ATTR{charge_control_end_threshold}="80"

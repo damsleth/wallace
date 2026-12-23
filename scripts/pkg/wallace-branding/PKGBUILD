@@ -1,0 +1,36 @@
+# Wallace Linux: logo, start logo, icons, wallpaper, login background, terminal logo, fastfetch. build.sh copies branding/ in beside
+# this file; every image is made here by its derive.sh.
+pkgname=wallace-branding
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace Linux logo, icons, wallpaper and fastfetch configuration"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT CC-BY-SA-3.0)
+depends=(hicolor-icon-theme adwaita-icon-theme)
+optdepends=('fastfetch: show the logo and the system in a terminal')
+makedepends=(imagemagick librsvg chafa adwaita-icon-theme)
+backup=(etc/default/update-aura etc/fastfetch/config.jsonc)
+
+build() {
+    rm -rf out; "$startdir/branding/derive.sh" out
+}
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+    install -Dm644 -t "$pkgdir/usr/share/backgrounds/wallace" out/*.jpg
+    install -Dm644 -t "$pkgdir/usr/share/wallace" out/logo.ans out/lockup.png
+    install -Dm644 -t "$pkgdir/usr/share/plymouth/themes/wallace" out/splash/*.png
+    # In this folder a new logo makes update-aura run (95-update-aura-install.hook).
+    install -Dm644 out/boot.logo "$pkgdir/usr/lib/aurora-boot/wallace.logo"
+    for i in out/icons/*.png; do
+        s=$(basename "$i" .png); install -Dm644 "$i" "$pkgdir/usr/share/icons/hicolor/${s}x$s/apps/wallace.png"
+    done
+    # Icon theme "Wallace": Adwaita, with its blue folders in our teal (CC-BY-SA-3.0, as Adwaita).
+    local t=$pkgdir/usr/share/icons/Wallace
+    install -Dm644 -t "$t/scalable/places" /usr/share/icons/Adwaita/scalable/places/{folder*,user-home,user-desktop,user-bookmarks,network-*}.svg
+    sed -i 's/#62a0ea/#1f9c8a/gI; s/#438de6/#007d6c/gI; s/#afd4ff/#a5e2d7/gI; s/#a4caee/#86cfc1/gI; s/#c0d5ea/#c4e3dd/gI' "$t"/scalable/places/*.svg
+    printf '[Icon Theme]\nName=Wallace\nComment=Adwaita with teal folders\nInherits=Adwaita,hicolor\nDirectories=scalable/places\n\n[scalable/places]\nContext=Places\nSize=128\nMinSize=8\nMaxSize=512\nType=Scalable\n' > "$t/index.theme"
+    install -Dm644 out/icons/128.png "$pkgdir/usr/share/pixmaps/wallace.png"
+    install -Dm644 "$startdir/branding/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

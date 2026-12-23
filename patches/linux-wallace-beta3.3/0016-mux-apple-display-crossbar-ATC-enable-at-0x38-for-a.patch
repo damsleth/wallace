@@ -1,0 +1,63 @@
+From 1460c3cf0b000a254c58d21bb559906644af93ee Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:52:10 +0100
+Subject: [PATCH 16/54] mux: apple-display-crossbar: ATC enable at 0x38 for a
+ USB-C display (Wallace)
+
+On T604X macOS ORs an output's bit into 0x38 for every output that comes
+up; Linux did so for DP IN tunnels only, whose link trained with a black
+screen without it. The DP PHY output now takes it on crossbars whose tree
+has wallace,dpphy-atc-enable, and logs the register once before and
+after. HDMI's crossbar passed on hardware without it and is unchanged.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 86101c32703c9b965f08f130ccb128addedd5ab4)
+---
+ drivers/mux/apple-display-crossbar.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/drivers/mux/apple-display-crossbar.c b/drivers/mux/apple-display-crossbar.c
+index 8c9483797e55..dd651d4be5e6 100644
+--- a/drivers/mux/apple-display-crossbar.c
++++ b/drivers/mux/apple-display-crossbar.c
+@@ -134,6 +134,9 @@ struct apple_dpxbar {
+ 	int selected_dispext[T8142_MUX_MAX];
+ 	/* T6030 programs all its outputs itself, see apple_dpxbar_t6030_link() */
+ 	bool t6030_dpin;
++	/* Wallace: the DP PHY output takes the enable at 0x38 too (wallace,dpphy-atc-enable) */
++	bool dpphy_atc_enable;
++	bool dpphy_atc_logged;
+ 	/* outputs holding a runtime PM reference (runtime_pm crossbars) */
+ 	unsigned long rpm_held;
+ 	/* outputs holding a runtime PM reference from preselect */
+@@ -328,6 +331,21 @@ static void apple_dpxbar_t6030_link(struct apple_dpxbar *xbar,
+ 		} else {
+ 			dpxbar_set32(xbar, T602X_ATC_ENABLE, d);
+ 		}
++		/*
++		 * Wallace: macOS ORs the enable into 0x38 for every output. HDMI
++		 * passed on the T6040 without it, so only the crossbars whose tree
++		 * asks for it (the USB-C ports') get it. 0x34 stays as it was.
++		 */
++		if (xbar->dpphy_atc_enable && index == MUX_DPPHY) {
++			u32 before = readl(xbar->regs + T604X_ATC_ENABLE);
++
++			dpxbar_set32(xbar, T604X_ATC_ENABLE, d);
++			if (!xbar->dpphy_atc_logged)
++				dev_info(xbar->dev, "DP PHY output: ATC enable 0x38 %#x -> %#x, 0x34 %#x\n",
++					 before, readl(xbar->regs + T604X_ATC_ENABLE),
++					 readl(xbar->regs + T604X_ATC_UHBR_SELECT));
++			xbar->dpphy_atc_logged = true;
++		}
+ 		dpxbar_set32(xbar, T602X_DISPEXT_ENABLE, u);
+ 	} else {
+ 		dpxbar_clear32(xbar, T602X_DISPEXT_ENABLE, u);
+@@ -1949,6 +1967,7 @@ static int apple_dpxbar_probe(struct platform_device *pdev)
+ 			return dev_err_probe(dev, ret, "cannot power crossbar controls\n");
+ 	}
+ 	dpxbar->t6030_dpin = hw->t6030_flow;
++	dpxbar->dpphy_atc_enable = of_property_read_bool(dev->of_node, "wallace,dpphy-atc-enable");
+ 	dpxbar->regs = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(dpxbar->regs))
+ 		return PTR_ERR(dpxbar->regs);
+

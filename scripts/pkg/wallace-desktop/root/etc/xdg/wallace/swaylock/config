@@ -1,0 +1,26 @@
+# Wallace Linux: screen lock, dark in both themes. ~/.config/swaylock/config replaces this file.
+image=/usr/share/backgrounds/wallace/login.jpg
+scaling=fill
+color=@bg:hex@
+show-failed-attempts
+font=Noto Sans
+font-size=22
+indicator-radius=90
+indicator-thickness=8
+indicator-idle-visible
+inside-color=@bg:hex@cc
+inside-ver-color=@bg:hex@cc
+inside-wrong-color=@bg:hex@cc
+inside-clear-color=@bg:hex@cc
+ring-color=@accent_fill:hex@
+ring-ver-color=@ring:hex@
+ring-wrong-color=@urgent:hex@
+ring-clear-color=@warn:hex@
+key-hl-color=@accent:hex@
+bs-hl-color=@urgent:hex@
+line-uses-inside
+separator-color=@bg:hex@00
+text-color=@fg:hex@
+text-ver-color=@fg:hex@
+text-wrong-color=@fg:hex@
+text-clear-color=@fg:hex@

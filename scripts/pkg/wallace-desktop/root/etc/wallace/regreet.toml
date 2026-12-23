@@ -1,0 +1,26 @@
+# Straight to the password of the last user; Cancel there leads to the choice of user and session. For the
+# very first login wallace-greeter puts the owner's name into ReGreet's memory.
+skip_selection = true
+
+[background]
+path = "/usr/share/backgrounds/wallace/login.jpg"
+fit = "Cover"
+
+[GTK]
+application_prefer_dark_theme = true
+cursor_theme_name = "Adwaita"
+icon_theme_name = "Adwaita"
+theme_name = "Adwaita"
+font_name = "Noto Sans 12"
+
+[commands]
+reboot = ["systemctl", "reboot"]
+poweroff = ["systemctl", "poweroff"]
+
+[appearance]
+greeting_msg = "Log in"
+
+[widget.clock]
+format = "%Y-%m-%d %H:%M"
+resolution = "1s"
+label_width = 180

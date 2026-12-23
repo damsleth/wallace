@@ -1,0 +1,28 @@
+# This Mac's tuning, its checks, the silent self-check, and the speakers are on. Runs until it succeeded once or they were turned off. Type=exec: the boot does not wait for the download.
+[Unit]
+Description=Internal speakers: tuning, silent self-check, protection
+Wants=network-online.target
+After=network-online.target sound.target speakerguardd-v2.service wallace-home.service wallace-firstboot.service
+# The tuning is only for this board, and comes from the installer or, with Apple's device tree, from Apple: skipped elsewhere, not failed.
+ConditionFirmware=device-tree-compatible(apple,j614s)
+ConditionPathExists=|/lib/firmware/vendor/apple/audio-tuning
+ConditionPathExists=|/sys/firmware/apple/adt
+ConditionPathExists=!/etc/speakerguardd/provision.conf
+ConditionPathExists=!/var/lib/wallace/audio-disarmed
+ConditionKernelCommandLine=!wallace.audio=0
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/wallace-audio provision
+# 75: no network or no card yet. Not a failure: again after 30 s (Wi-Fi is often not up at the first try), later every 2 hours. Exit 1, a check that
+# failed, stays visible as a failed unit.
+SuccessExitStatus=75
+RestartForceExitStatus=75
+RestartSec=30s
+RestartSteps=6
+RestartMaxDelaySec=2h
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

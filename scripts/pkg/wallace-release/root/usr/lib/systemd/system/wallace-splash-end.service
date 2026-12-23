@@ -1,0 +1,18 @@
+[Unit]
+Description=End the splash before the first start's questions
+# For wallace-owner-setup.service, and for aurora-firstboot.service when it asks instead. They need console 1, and the splash reads
+# its keys. On the boot that encrypts the disk, Plymouth 26 can crash when it is told to quit; the screen then stays black
+# until the console is switched once.
+ConditionPathExists=|/var/lib/aurora/firstboot/pending
+ConditionKernelCommandLine=|aurora.firstboot=text
+After=plymouth-start.service systemd-vconsole-setup.service
+Before=wallace-owner-setup.service aurora-firstboot.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/bin/timeout 10 /usr/bin/plymouth quit
+ExecStart=-/usr/bin/timeout 5 /usr/bin/plymouth --wait
+ExecStart=-/usr/bin/pkill -KILL -x plymouthd
+ExecStart=-/usr/bin/chvt 2
+ExecStart=-/usr/bin/chvt 1

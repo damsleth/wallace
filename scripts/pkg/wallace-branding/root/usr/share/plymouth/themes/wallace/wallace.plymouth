@@ -1,0 +1,34 @@
+[Plymouth Theme]
+Name=Wallace
+Description=The Wallace name over the disk prompt. The images come from branding/derive.sh, the colours from themes/dark.sh.
+ModuleName=two-step
+
+[two-step]
+Font=Adwaita Sans 13
+TitleFont=Adwaita Sans 24
+MonospaceFont=Adwaita Mono 12
+ImageDir=/usr/share/plymouth/themes/wallace
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.2
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.6
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.6
+HorizontalAlignment=.5
+VerticalAlignment=.6
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x14110e
+BackgroundEndColor=0x14110e
+ProgressBarBackgroundColor=0x2a2420
+ProgressBarForegroundColor=0x39c5b4
+MessageBelowAnimation=true
+
+[boot-up]
+UseEndAnimation=false
+
+[shutdown]
+UseEndAnimation=false
+
+[reboot]
+UseEndAnimation=false

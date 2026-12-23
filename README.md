@@ -7,55 +7,71 @@
 
 # Project Wallace
 
-Project Wallace brings Linux to the 14-inch M4 Pro MacBook Pro (Mac16,8 / J614s, T6040 SoC). This repository is a public
-snapshot of its build tooling, kernel and m1n1 patches, device trees and operating notes.
+Linux on the 14-inch MacBook Pro with M4 Pro (Mac16,8, board J614s), beside macOS. Experimental. No other Mac works, not even with another M4.
 
-This is experimental work, not a ready-to-install distribution. There is no installer, and the instructions assume a second
-Mac that starts the M4 over a debug cable.
+<!-- A photo of the Mac running Wallace goes here. -->
 
-## Status
+[Install](docs/install.md) · [Use](docs/using.md) · [Update](docs/updating.md) · [Known issues](docs/known-issues.md) ·
+[Safety](docs/safety.md) · [Build](docs/building.md) · [Get help](#get-help)
 
-As of 2026-12-22, the lab machine starts from its internal SSD to a graphical login and a GPU-accelerated desktop (niri), on the
-internal display and an external HDMI monitor. A second Mac still has to start it.
+## Can I install it?
 
-The table describes that machine. Speakers, headphones, USB, HDMI, sleep, camera, video decoding, thermal policy and the native
-120 Hz display driver run on newer kernels that are **not published here yet**. The patches in this repository boot the machine,
-bring up the GPU and show the screen through the boot framebuffer.
+**Not yet.** There is nothing to download. Our installer put Wallace on its first Mac, ours, on 2026-12-23. It starts there by itself.
+The installer will be in the [releases](https://github.com/damsleth/wallace/releases); [this is how it goes](docs/install.md).
 
-| Component | Status |
+## What Wallace is
+
+Arch Linux ARM packages with the niri desktop, on the work of the [Asahi Linux](https://asahilinux.org),
+[Aurora](https://github.com/aurora-silicon) and [Arch Linux ARM](https://archlinuxarm.org) projects. It belongs to none of them.
+
+## What works
+
+As of 2026-12-23. Everything is on. "Works" means on our Mac, where Wallace is installed, or on [another one like it](https://github.com/aurora-silicon/hardware-validation/blob/main/Boards/j614s.md)
+with Aurora's kernel.
+
+| Component | |
 |---|---|
-| Boot and CPU | 3.4 s from kernel start to a running system; 14 CPUs. About 3.7 W at idle on battery, on an older kernel. |
-| Internal SSD | Persistent Arch root on NVMe. Power-cut durability is unverified. |
-| Keyboard and trackpad | Keyboard, touch and haptics work. Laptop function keys are open. |
-| Wi-Fi and Bluetooth | Wi-Fi works; the Bluetooth controller is up, devices untested. |
-| GPU | OpenGL ES and Vulkan 1.4 work; conformance subsets and long runs passed, except a crash in one Vulkan test group. |
-| Display | Internal panel at 120 and 60 Hz; HDMI at 3440x1440@60 with replug. USB-C displays untested. |
-| Speakers | Music plays clearly at a capped level. Long playback untested. |
-| Headphone jack, microphones | Headphones play and switch by themselves. Microphones untested. |
-| USB | USB 3 stick on the right-hand port, 296 MB/s read and 112 MB/s write. USB 2 devices, hubs, docks and the left ports untested. |
-| SD | Read and write passed on the older 7.1 kernel; not yet repeated on 7.3. |
-| Sleep | Lid and power key work; also tested with HDMI, a USB stick and the camera on. About 1.7 W asleep, measured on cable power; a night on battery is untested. |
-| Camera | 1080p at 30 fps; off at boot. Browser use untested. |
-| Hardware video decode | H.264, HEVC, VP9 and AV1. Browser use untested. |
-| Touch ID, Thunderbolt | Not tested. |
-| Thermal policy | Built in; not checked on the machine. |
+| Processor | Works, all 14 cores |
+| Internal SSD | Works. Sudden power loss is not tried yet |
+| Graphics (OpenGL ES, Vulkan) | Works. Two programs in one group of Vulkan tests crash |
+| Built-in display | Works, 120 and 60 Hz |
+| Keyboard, its light, and trackpad | Work |
+| Touch ID | Works on another Mac like ours, with Aurora's kernel. Not tried on ours yet: `wallace setup fingerprint` |
+| Wi-Fi, Bluetooth | Work. A mouse and a keyboard that were paired in macOS connect by themselves |
+| Speakers | Work, at normal volume, after a check at the first start |
+| Headphones, microphones | Headphones with a cable and the built-in microphones work. Bluetooth headphones and a headset's microphone are not tried yet |
+| Camera | Works |
+| Video decoding | Works: H.264, HEVC, VP9 and AV1. Videos play in Firefox |
+| Sleep | Works when you close the lid; Wi-Fi comes back. The power key, and sleep with an HDMI monitor, a USB stick or the camera on, worked on an older kernel. A whole night is not tried yet |
+| Battery | Works, with a charge limit |
+| HDMI monitor | Worked on an older kernel, 3440x1440 at 60 Hz. On, not tried since. Sound is not tried yet |
+| USB-C monitor | Works, 4K at 60 Hz |
+| USB-C, all three ports | USB sticks work in all three, monitors and charging in the two on the left. On, not tried yet: docks, hubs, Thunderbolt |
+| SD card | Worked on an older kernel. On, not tried since |
+
+The rest: [known issues](docs/known-issues.md). The older kernel in the releases has the processor, SSD, graphics, keyboard, trackpad, Wi-Fi,
+Bluetooth, headphones and SD card, and shows a plain picture on the built-in display.
+
+## Safety
+
+A wrong driver or setting can damage the Mac. Read [docs/safety.md](docs/safety.md) before you run any of this on one.
 
 ## What is here
 
-- `patches/`: kernel and m1n1 patches. [linux-wallace-7.3](patches/linux-wallace-7.3/README.md) is the current kernel series;
-  [Releases](https://github.com/damsleth/wallace/releases) carry a kernel image and device trees built from it.
-- `dts/`: device-tree sources and their validation checklist.
-- `scripts/`: build, boot, image and test tooling, and package recipes.
-- `docs/`: [build recipe](docs/BUILD_RECIPE.md), [runbook](docs/RUNBOOK.md), [devlog](docs/DEVLOG.md),
-  [power states](docs/POWER_STATES.md), [SPMI safety](docs/SPMI_SAFETY.md) and [roadmap](docs/ROADMAP.md). They are written for
-  the agents running the lab, so they are terse.
-- `branding/`: logo and mascot (v0.4 is current).
+- `patches/`: our changes to Aurora's kernel, for [the image](patches/linux-wallace-beta3.3/README.md) and
+  [the releases](patches/linux-wallace-7.3/README.md). `dts/aurora/`: device trees
+- `scripts/`: kernel build and tests; the [system image](scripts/image/README.md) in `image/`, the packages in `pkg/`
+- `docs/`: the guides above, and [Darwin beside Linux](docs/xnu.md), not released
+- `branding/`: logo and mascot
+- [Releases](https://github.com/damsleth/wallace/releases): a kernel and device trees for developers, built automatically. They do not start by
+  themselves, and nobody has run these exact files on the Mac
 
-## License
+## Get help
 
-The scripts, documentation, and other original content in this repository are
-MIT licensed (see [LICENSE](LICENSE)). Patches under `patches/` and
-device-tree sources under `dts/` are derived from and destined for the trees
-they modify, and carry those trees' licenses: GPL-2.0 for Linux, MIT for
-m1n1. Third-party package recipes and patches under `scripts/pkg/` keep their
-authors and licenses.
+[Known issues](docs/known-issues.md), then the [issues on GitHub](https://github.com/damsleth/wallace/issues).
+[CONTRIBUTING.md](CONTRIBUTING.md) says how Wallace is made, how to take part, and what to leave out of a report.
+
+## Licence
+
+Our own scripts, texts and artwork: MIT, see [LICENSE](LICENSE). Kernel patches: GPL-2.0. Device trees: GPL-2.0 or later, or
+MIT, as each file says. Package recipes from others keep their authors' licences: [THIRD-PARTY.md](THIRD-PARTY.md).

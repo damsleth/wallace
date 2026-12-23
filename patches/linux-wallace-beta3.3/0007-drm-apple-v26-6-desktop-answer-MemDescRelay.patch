@@ -1,0 +1,104 @@
+From 81a2b4893d868850626bcce09ab3a1ece0af6527 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sat, 7 Nov 2026 00:20:00 +0100
+Subject: [PATCH 07/54] drm/apple: v26.6 desktop: answer MemDescRelay
+ prepare/complete (D452/D453) as 8/4
+
+The 26.5 and 26.6.2 DCP firmware send D452 MemDescRelay::prepare and D453
+::complete with the allocate_buffer descriptor id and an IODirection (8 bytes
+in) and expect a 4-byte IOReturn (macOS IOMFB::MemDescRelay::prepare/complete look the id up and call
+IOMemoryDescriptor::prepare/complete). The desktop table still described D452
+as the old map_physical 24/20 and had no D453, so either callback would be
+refused as an invalid desktop IOMFB callback and mark the DCP crashed.
+
+The firmware sends them after UnifiedPipeline::start_ios_gated whenever it
+prepares or completes a descriptor it got from allocate_buffer (PIODMA command
+and pinned buffers, UPPipe iomem_alloc, the debug-info buffer). Our buffers are
+dma_alloc_coherent, so answer 0 for a live id and kIOReturnNotFound otherwise.
+
+Each tag logs its first occurrence (id and answer), so a test shows
+whether this firmware path runs at all.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit f1c4e96a57b21883a84b1ea222d12bab2f175bdc)
+(cherry picked from commit fe2605935377bceebc84d6e80a143658dd103462)
+(cherry picked from commit 49812a99abce8f96d22022ba3ee9779018338f76)
+---
+ drivers/gpu/drm/apple/iomfb_v26_6_desktop.c | 42 +++++++++++++++++++--
+ 1 file changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+index e3585174b0fd..7fa59dd67b8b 100644
+--- a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
++++ b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+@@ -144,7 +144,8 @@ static bool iomfb_check_callback_exact_v26_6_desktop(int tag, u32 in_len, u32 ou
+ 	case 451:
+ 		return in_len == 20 && out_len == 28;
+ 	case 452:
+-		return in_len == 24 && out_len == 20;
++	case 453:
++		return in_len == 8 && out_len == 4;
+ 	case 454:
+ 		return in_len == 4 && out_len == 4;
+ 	case 413:
+@@ -199,6 +200,38 @@ static bool trampoline_release_mem_desc_v26_6(struct apple_dcp *dcp, int tag,
+ 	return true;
+ }
+ 
++/*
++ * MemDescRelay::prepare (D452) and ::complete (D453): the firmware sends the
++ * descriptor id from allocate_buffer (D451) and an IODirection, and wants an
++ * IOReturn. Both the 26.5 and the 26.6.2 firmware and kexts use 8/4 here (the
++ * older map_physical 24/20 layout is gone). macOS looks the id up and calls
++ * IOMemoryDescriptor::prepare/complete; allocate_buffer memory is coherent,
++ * so there is nothing to do but answer: 0 for a live id, kIOReturnNotFound
++ * otherwise, as macOS does.
++ */
++static bool trampoline_memdesc_prepare_complete_v26_6(struct apple_dcp *dcp,
++						      int tag, void *out,
++						      void *in)
++{
++	u32 id = get_unaligned_le32(in);
++	u32 ret = 0;
++
++	if (id >= DCP_MAX_MAPPINGS || !test_bit(id, dcp->memdesc_map))
++		ret = 0xe00002f0; /* kIOReturnNotFound */
++	trace_iomfb_callback(dcp, tag, tag == 452 ? "memdesc_prepare" :
++						    "memdesc_complete");
++	/* Logged once each: whether this firmware path runs at all is a result. */
++	if (tag == 452)
++		dev_info_once(dcp->dev, "MemDescRelay prepare (D452) id %u: %#x\n",
++			      id, ret);
++	else
++		dev_info_once(dcp->dev, "MemDescRelay complete (D453) id %u: %#x\n",
++			      id, ret);
++	put_unaligned_le32(ret, out);
++
++	return true;
++}
++
+ static const iomfb_cb_handler cb_handlers[IOMFB_MAX_CB] = {
+ 	[0] = trampoline_true, /* did_boot_signal */
+ 	[1] = trampoline_true, /* did_power_on_signal */
+@@ -245,7 +278,8 @@ static const iomfb_cb_handler cb_handlers[IOMFB_MAX_CB] = {
+ 	[414] = trampoline_sr_set_property_int,
+ 	[415] = trampoline_true, /* sr_set_property_bool */
+ 	[451] = trampoline_allocate_buffer,
+-	[452] = trampoline_map_physical,
++	[452] = trampoline_memdesc_prepare_complete_v26_6,
++	[453] = trampoline_memdesc_prepare_complete_v26_6,
+ 	[454] = trampoline_release_mem_desc_v26_6,
+ 	[552] = trampoline_panel_dictionary_v26_6,
+ 	[561] = trampoline_panel_dictionary_v26_6,
+@@ -335,8 +369,8 @@ static const struct dcp_cb_min_v26_6_desktop cb_min[IOMFB_MAX_CB] = {
+ 	[415] = CB_MIN(0, sizeof(u8)),
+ 	[451] = CB_MIN(sizeof(struct dcp_allocate_buffer_req),
+ 		       sizeof(struct dcp_allocate_buffer_resp)),
+-	[452] = CB_MIN(sizeof(struct dcp_map_physical_req),
+-		       sizeof(struct dcp_map_physical_resp)),
++	[452] = CB_MIN(2 * sizeof(u32), sizeof(u32)),
++	[453] = CB_MIN(2 * sizeof(u32), sizeof(u32)),
+ 	[454] = CB_MIN(sizeof(u32), sizeof(u32)),
+ 	[552] = CB_MIN(0, sizeof(u8)),
+ 	[561] = CB_MIN(0, sizeof(u8)),
+

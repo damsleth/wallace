@@ -1,0 +1,63 @@
+# Programs that every Wallace version holds signed and tested together, beyond what the image has: "sudo pacman -S <name>".
+# scripts/wallace-snapshot-repo.sh takes this as SOFTWARE=; what they need comes by itself, all of it into [wallace-software].
+#
+# Before you add one:
+#   - Arch Linux ARM has it in core or extra (or our [wallace] has it), and the whole list still installs together.
+#   - scripts/check-packages.py passes over the new snapshot: memory pages of 16 KiB, and no library missing.
+#   - [wallace-software] takes 473 packages. The builder stops above that.
+#   - Its source can be published. Every package here needs that.
+#
+# Left out:
+#   audacity                                  needs suil and Qt 5, whose source we could not fetch. Use Flathub
+#   darktable                                 does not start: Arch Linux ARM built it for older libraries (2026-12-23)
+#   valgrind                                  stops at once: it needs symbols that Arch Linux ARM's glibc does not have
+#   wine, box64, steam, obs-studio, blender   Arch Linux ARM does not have them
+#   chromium, signal-desktop                  hundreds of MB, and source that is hard to publish. Flathub has browsers
+#   calibre, kdenlive, vlc, krita             40 to 90 packages each. They are on Flathub
+#   postgresql, mariadb, valkey               servers: use a container
+#   linux-aarch64 and other kernels           Wallace starts its own only
+
+# What "wallace software flatpak" installs (aurora-flatpak-gl is Aurora's, built with the image's Mesa), and a window for it
+flatpak aurora-flatpak-gl gnome-software
+
+# What "wallace extras" needs to build Codex and OpenCode
+base-devel bubblewrap socat cosign
+
+# Editors
+emacs-wayland helix micro
+
+# Languages and tools for programmers
+go rustup nodejs npm pnpm yarn python-pip python-pipx uv ruby php jdk-openjdk
+zig clang lld cmake meson ninja ccache gdb strace ltrace
+git-lfs git-delta lazygit tig just shfmt direnv hyperfine tokei
+
+# Containers
+podman podman-compose buildah skopeo distrobox docker docker-compose docker-buildx
+
+# Network
+rsync wget nmap mtr traceroute whois bind inetutils openbsd-netcat iperf3 tcpdump mosh aria2 yt-dlp
+wireguard-tools openvpn networkmanager-openvpn tailscale
+sshfs nfs-utils cifs-utils smbclient rclone syncthing restic filezilla
+remmina freerdp libvncserver
+
+# Printing and scanning
+cups cups-pdf system-config-printer ipp-usb sane-airscan simple-scan
+
+# Office
+libreoffice-fresh thunderbird xournalpp hunspell-en_us
+
+# Pictures and sound
+gimp inkscape rawtherapee imagemagick
+
+# Fonts
+noto-fonts-cjk ttf-dejavu ttf-liberation ttf-roboto inter-font ttf-fira-code ttf-hack ttf-cascadia-code
+
+# Shells and the terminal
+fish nushell bash-completion zsh-completions zsh-autosuggestions zsh-syntax-highlighting
+yazi mc ranger ncdu dust broot htop bottom procs tree lsof screen zellij man-db man-pages zip unzip 7zip
+
+# Desktop
+keepassxc pass transmission-gtk gnome-disk-utility baobab gnome-characters
+
+# The system
+arch-audit pacman-contrib smartmontools nvme-cli usbutils exfatprogs ntfs-3g ntfsprogs gptfdisk ddrescue powertop

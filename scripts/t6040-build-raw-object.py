@@ -109,7 +109,7 @@ def main() -> int:
         # validation — it just calls kboot_set_initrd(p, size) — so this passes an
         # arbitrary blob (e.g. an ext4 filesystem image) to Linux as an initrd. With
         # CONFIG_BLK_DEV_RAM a non-cpio initrd is loaded into /dev/ram0, which is how
-        # root=/dev/ram0 is rehearsed before USB storage exists (ticket 145).
+        # root=/dev/ram0 is rehearsed before USB storage exists.
         # The wrapper carries an explicit size, so the blob must be UNCOMPRESSED.
         if initramfs.startswith(GZIP_MAGIC) or initramfs.startswith(XZ_MAGIC):
             raise ValueError("--initrd-wrapped expects an uncompressed blob")
@@ -123,9 +123,8 @@ def main() -> int:
     # iBoot requires the enrolled boot object's total size to be a multiple of the
     # 16 KiB page size: an object of any other length is never executed (m1n1 is not
     # entered at all, and iBoot resets ~every 5 s, 5 times, then shows the
-    # "needs to be reinstalled" screen). Measured 2026-07-25 across ten objects --
-    # see evidence/2026-07-25-t6040-enrolled-payload-rootcause.md. Padding with zeros is
-    # inert: m1n1 stops scanning at the 4-zero terminator, and the ticket-080 contract
+    # "needs to be reinstalled" screen). Measured 2026-07-25 across ten objects. Padding with zeros is
+    # inert: m1n1 stops scanning at the 4-zero terminator, and the contract
     # already requires the remainder of the object to be zero.
     if len(output) % M1N1_ALIGNMENT:
         pad = M1N1_ALIGNMENT - (len(output) % M1N1_ALIGNMENT)

@@ -1,0 +1,74 @@
+// Wallace Linux: the bar (package wallace-desktop). ~/.config/waybar/config.jsonc replaces it.
+{
+    "layer": "top",
+    "position": "top",
+    "height": 28,
+    "modules-left": ["image#wallace", "niri/workspaces", "niri/window"],
+    "modules-center": ["clock"],
+    "modules-right": ["wireplumber", "network", "bluetooth", "backlight", "power-profiles-daemon", "battery", "tray"],
+
+    "image#wallace": {
+        "path": "/usr/share/icons/hicolor/48x48/apps/wallace.png",
+        "size": 22,
+        "tooltip": false,
+        "on-click": "wallace menu",
+        "on-click-right": "wallace-power"
+    },
+    "niri/window": { "max-length": 60 },
+    "clock": {
+        "format": "{:%Y-%m-%d %H:%M}",
+        "tooltip-format": "<tt>{calendar}</tt>",
+        "locale": "en_DK.UTF-8"
+    },
+    "wireplumber": {
+        "format": "{icon} {volume}%",
+        "format-muted": "󰝟 muted",
+        "format-icons": ["󰕿", "󰖀", "󰕾"],
+        "on-click": "pavucontrol",
+        "on-click-right": "wallace-keys vol mute",
+        "max-volume": 100
+    },
+    "network": {
+        "format-wifi": "󰖩 {essid} {signalStrength}%",
+        "format-ethernet": "󰈀 {ipaddr}",
+        "format-disconnected": "󰖪 offline",
+        "tooltip-format": "{ifname} {ipaddr}/{cidr} via {gwaddr}",
+        "on-click": "kitty --app-id wallace-popup nmtui"
+    },
+    "bluetooth": {
+        "format": "󰂯 {status}",
+        "format-disabled": "󰂲 off",
+        "format-no-controller": "",
+        "format-connected": "󰂱 {device_alias}",
+        "format-connected-battery": "󰂱 {device_alias} {device_battery_percentage}%",
+        "on-click": "kitty --app-id wallace-popup bluetui"
+    },
+    "backlight": {
+        "format": "󰃠 {percent}%",
+        "on-scroll-up": "wallace-keys bright up",
+        "on-scroll-down": "wallace-keys bright down"
+    },
+    "power-profiles-daemon": {
+        "format": "{icon}",
+        "tooltip-format": "Power profile: {profile}\nDriver: {driver}",
+        "format-icons": {
+            "default": "󰾅",
+            "performance": "󰓅",
+            "balanced": "󰾅",
+            "power-saver": "󰾆"
+        }
+    },
+    "battery": {
+        "states": { "warning": 20, "critical": 8 },
+        "events": {
+            "on-discharging-warning": "notify-send -u normal 'Low battery'",
+            "on-discharging-critical": "notify-send -u critical 'Battery almost empty' 'The Mac turns off soon.'"
+        },
+        "format": "{icon} {capacity}%",
+        "format-charging": "󰂄 {capacity}%",
+        "format-plugged": "󰚥 {capacity}%",
+        "format-icons": ["󰁺", "󰁼", "󰁾", "󰂀", "󰁹"],
+        "tooltip-format": "{timeTo}, {power} W"
+    },
+    "tray": { "spacing": 8 }
+}

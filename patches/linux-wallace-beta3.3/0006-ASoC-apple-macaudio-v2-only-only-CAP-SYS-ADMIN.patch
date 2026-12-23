@@ -1,0 +1,110 @@
+From 71b48b79580c575ba6e19a4cb22bb2c4c21b738e Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 18:27:46 +0100
+Subject: [PATCH 06/54] ASoC: apple: macaudio: v2-only: only CAP_SYS_ADMIN
+ changes the speaker route
+
+"Speaker Playback Mux" had no capability check, so any process that can
+open the control device could select Secondary while no lease is held.
+Every later prepare of the speaker PCM then takes all amps out of
+software shutdown (at DVC mute, and the start is refused), a state change
+nobody asked for.
+
+On a v2-only card the route belongs to the protection daemon: its root
+provisioning selects Secondary before any session starts, and the
+session's UCM verb only writes the same value again. Refuse a change of
+the route without CAP_SYS_ADMIN on those cards and let a same-value write
+through, so the UCM verb keeps working. Other cards are unchanged, and
+the existing write check (no re-route under a grant, a re-route by
+another file refuses the next grant) still runs first.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit b74634e9ffe7cd7bf7c75ea6f7fa9e93c269d571)
+---
+ sound/soc/apple/macaudio-iface-test.h | 23 +++++++++++++++++++++
+ sound/soc/apple/macaudio.c            | 29 ++++++++++++++++++++++++++-
+ 2 files changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/apple/macaudio-iface-test.h b/sound/soc/apple/macaudio-iface-test.h
+index b4d09fbb2ba9..6fc96776a3e4 100644
+--- a/sound/soc/apple/macaudio-iface-test.h
++++ b/sound/soc/apple/macaudio-iface-test.h
+@@ -570,6 +570,28 @@ static void macaudio_iface_leave_lease_waits_for_d0(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, atomic_read(&card->power_ref.count), 0);
+ }
+ 
++/*
++ * J614: without CAP_SYS_ADMIN the speaker route may be re-asserted but not
++ * changed; with it, or on a card that is not v2-only, it may be changed.
++ */
++static void macaudio_iface_v2_only_route_needs_cap_sys_admin(struct kunit *test)
++{
++	const struct cred *old;
++	struct cred *cred;
++
++	KUNIT_EXPECT_TRUE(test, macaudio_spk_route_change_allowed(&macaudio_j614_cfg, 0, 1));
++	cred = prepare_creds();
++	KUNIT_ASSERT_NOT_NULL(test, cred);
++	cap_lower(cred->cap_effective, CAP_SYS_ADMIN);
++	old = override_creds(cred);
++	KUNIT_EXPECT_FALSE(test, macaudio_spk_route_change_allowed(&macaudio_j614_cfg, 0, 1));
++	KUNIT_EXPECT_FALSE(test, macaudio_spk_route_change_allowed(&macaudio_j614_cfg, 1, 0));
++	KUNIT_EXPECT_TRUE(test, macaudio_spk_route_change_allowed(&macaudio_j614_cfg, 1, 1));
++	KUNIT_EXPECT_TRUE(test, macaudio_spk_route_change_allowed(&macaudio_j813_cfg, 0, 1));
++	revert_creds(old);
++	put_cred(cred);
++}
++
+ static struct kunit_case macaudio_iface_cases[] = {
+ 	KUNIT_CASE(macaudio_iface_volume_lock_from_binding),
+ 	KUNIT_CASE(macaudio_iface_switch_goes_through_the_floor),
+@@ -584,6 +606,7 @@ static struct kunit_case macaudio_iface_cases[] = {
+ 	KUNIT_CASE(macaudio_iface_j813_speakers_protected),
+ 	KUNIT_CASE(macaudio_iface_v2_only_never_leaves_lease),
+ 	KUNIT_CASE(macaudio_iface_v2_only_rebind_resets_floor),
++	KUNIT_CASE(macaudio_iface_v2_only_route_needs_cap_sys_admin),
+ 	{}
+ };
+ 
+diff --git a/sound/soc/apple/macaudio.c b/sound/soc/apple/macaudio.c
+index eb6010aed80c..b41e434e880a 100644
+--- a/sound/soc/apple/macaudio.c
++++ b/sound/soc/apple/macaudio.c
+@@ -4701,8 +4701,35 @@ static const char * const macaudio_spk_mux_texts[] = {
+ 
+ static SOC_ENUM_SINGLE_VIRT_DECL(macaudio_spk_mux_enum, macaudio_spk_mux_texts);
+ 
++/*
++ * On a v2-only card the speaker route is the protection daemon's: its root
++ * provisioning selects the front-end before any session starts, and the
++ * session's UCM verb only re-asserts it. Changing it needs CAP_SYS_ADMIN, so
++ * an unprivileged process cannot route a PCM to the amps and power them up
++ * at every prepare while nobody holds a lease.
++ */
++static bool macaudio_spk_route_change_allowed(const struct macaudio_platform_cfg *cfg,
++					      unsigned int cur, unsigned int item)
++{
++	return !cfg->spk_v2_only || item == cur || capable(CAP_SYS_ADMIN);
++}
++
++static int macaudio_spk_mux_put(struct snd_kcontrol *kctl,
++				struct snd_ctl_elem_value *uval)
++{
++	struct snd_soc_card *card = snd_soc_dapm_to_card(snd_soc_dapm_kcontrol_to_dapm(kctl));
++	struct macaudio_snd_data *ma = snd_soc_card_get_drvdata(card);
++
++	/* A virtual enum with no values table stores the item itself */
++	if (!macaudio_spk_route_change_allowed(ma->cfg, snd_soc_dapm_kcontrol_get_value(kctl),
++					       uval->value.enumerated.item[0]))
++		return -EPERM;
++	return snd_soc_dapm_put_enum_double(kctl, uval);
++}
++
+ static const struct snd_kcontrol_new macaudio_spk_mux =
+-	SOC_DAPM_ENUM("Speaker Playback Mux", macaudio_spk_mux_enum);
++	SOC_DAPM_ENUM_EXT("Speaker Playback Mux", macaudio_spk_mux_enum,
++			  snd_soc_dapm_get_enum_double, macaudio_spk_mux_put);
+ 
+ static const char * const macaudio_hp_mux_texts[] = {
+ 	"Primary",
+

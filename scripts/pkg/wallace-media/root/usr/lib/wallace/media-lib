@@ -1,0 +1,13 @@
+# For wallace-camera (bash).
+set -u
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+BAD='apple-dart.*(fault|error)|apple-isp.*(crash|panic|timed? ?out|refus|fault)|avd.*(recover|fail|timed? ?out|fault)|SError|Internal error|Call trace|Oops|BUG:'
+die() { echo "${0##*/}: STOP: $*" >&2; exit 1; }
+# video4linux nodes of one platform driver
+nodes() { local d; for d in /sys/class/video4linux/video*; do [ "$(basename "$(readlink -f "$d/device/driver")")" = "$1" ] && echo "/dev/${d##*/}"; done; }
+# a device tree node that this release or the boot loader left off
+off_here() { [ "$(tr -d '\0' 2>/dev/null < "$1/status")" = disabled ]; }
+mark() { dmesg | wc -l; }
+# kernel lines since a mark that mean trouble
+trouble() { dmesg | tail -n "+$(($1 + 1))" | grep -E "$BAD"; }
+wait_node() { local n; for _ in $(seq 40); do n=$(nodes "$1" | head -1); [ -z "$n" ] || { echo "$n"; return; }; sleep 0.25; done; return 1; }

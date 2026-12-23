@@ -1,0 +1,111 @@
+From 07a91aa358aa7a0745cf3cf198f41444bb653502 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:45:57 +0100
+Subject: [PATCH 45/54] PM: say who refused a sleep (Wallace)
+
+A PM notifier that returns an error, and a second sleep while one is under
+way, ended a suspend without a word. Name the notifier, and end every
+suspend that did not happen with a line. The USB glue says which of its
+reasons it was.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 1d5e441db402ddbb0bcaf1ad1bec396b2874eb30)
+---
+ drivers/usb/dwc3/dwc3-apple.c |  8 +++++++-
+ kernel/notifier.c             | 12 +++++++++++-
+ kernel/power/suspend.c        |  6 +++++-
+ 3 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-apple.c b/drivers/usb/dwc3/dwc3-apple.c
+index efd0a361661f..c618660ada09 100644
+--- a/drivers/usb/dwc3/dwc3-apple.c
++++ b/drivers/usb/dwc3/dwc3-apple.c
+@@ -2672,11 +2672,14 @@ static int dwc3_apple_pm_notify(struct notifier_block *nb, unsigned long action,
+ 	     action != PM_RESTORE_PREPARE) ||
+ 	    !READ_ONCE(appledwc->sleep_pm_online))
+ 		return NOTIFY_DONE;
+-	if (!mutex_trylock(&appledwc->lock))
++	if (!mutex_trylock(&appledwc->lock)) {
++		dev_warn(appledwc->dev, "sleep refused: the port is being set up\n");
+ 		return notifier_from_errno(-EBUSY);
++	}
+ 	/* Finish queues PHY work under this mutex; check readiness before claiming the epoch. */
+ 	if (!apple_atcphy_sleep_finish_done(appledwc->usb2_phy)) {
+ 		mutex_unlock(&appledwc->lock);
++		dev_warn(appledwc->dev, "sleep refused: the PHY is not back from the last sleep\n");
+ 		return notifier_from_errno(-EBUSY);
+ 	}
+ 	stop_busy = work_busy(&appledwc->sleep_stop_work) ||
+@@ -2700,6 +2703,7 @@ static int dwc3_apple_pm_notify(struct notifier_block *nb, unsigned long action,
+ 		 */
+ 		if (!cancel_delayed_work(&appledwc->sleep_start_work)) {
+ 			mutex_unlock(&appledwc->lock);
++			dev_warn(appledwc->dev, "sleep refused: USB is starting after the last sleep\n");
+ 			return notifier_from_errno(-EBUSY);
+ 		}
+ 		spin_lock_irqsave(&appledwc->sleep_pm_lock, flags);
+@@ -2707,12 +2711,14 @@ static int dwc3_apple_pm_notify(struct notifier_block *nb, unsigned long action,
+ 		    appledwc->shutting_down) {
+ 			spin_unlock_irqrestore(&appledwc->sleep_pm_lock, flags);
+ 			mutex_unlock(&appledwc->lock);
++			dev_warn(appledwc->dev, "sleep refused: USB is starting after the last sleep\n");
+ 			return notifier_from_errno(-EBUSY);
+ 		}
+ 		stay_stopped = true;
+ 	} else {
+ 		spin_unlock_irqrestore(&appledwc->sleep_pm_lock, flags);
+ 		mutex_unlock(&appledwc->lock);
++		dev_warn(appledwc->dev, "sleep refused: USB is not back from the last sleep\n");
+ 		return notifier_from_errno(-EBUSY);
+ 	}
+ 	appledwc->sleep_phase = DWC3_APPLE_SLEEP_PREPARING;
+diff --git a/kernel/notifier.c b/kernel/notifier.c
+index 2f9fe7c30287..96f8eb0e585b 100644
+--- a/kernel/notifier.c
++++ b/kernel/notifier.c
+@@ -118,8 +118,18 @@ static int notifier_call_chain_robust(struct notifier_block **nl,
+ 	int ret, nr = 0;
+ 
+ 	ret = notifier_call_chain(nl, val_up, v, -1, &nr);
+-	if (ret & NOTIFY_STOP_MASK)
++	if (ret & NOTIFY_STOP_MASK) {
++		struct notifier_block *nb = rcu_dereference_raw(*nl);
++		int i;
++
++		/* Wallace: who refused. A suspend that did not happen names nobody otherwise. */
++		for (i = 1; nb && i < nr; i++)
++			nb = rcu_dereference_raw(nb->next);
++		if (nb && notifier_to_errno(ret))
++			pr_warn("notifier %ps refused event %lu: %d\n", nb->notifier_call, val_up,
++				notifier_to_errno(ret));
+ 		notifier_call_chain(nl, val_down, v, nr-1, NULL);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index 6bb15f00f912..6009708f412b 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -640,8 +640,10 @@ static int enter_state(suspend_state_t state)
+ 	} else if (!valid_state(state)) {
+ 		return -EINVAL;
+ 	}
+-	if (!mutex_trylock(&system_transition_mutex))
++	if (!mutex_trylock(&system_transition_mutex)) {
++		pr_warn("another sleep, hibernation or CPU hotplug is under way\n");
+ 		return -EBUSY;
++	}
+ 
+ 	if (state == PM_SUSPEND_TO_IDLE)
+ 		s2idle_begin();
+@@ -730,6 +732,8 @@ int pm_suspend(suspend_state_t state)
+ 	pr_info("suspend entry (%s)\n", mem_sleep_labels[state]);
+ 	error = enter_state(state);
+ 	dpm_save_errno(error);
++	if (error)
++		pr_warn("no sleep, error %d: the lines above name the reason\n", error);
+ 	pr_info("suspend exit\n");
+ 	return error;
+ }
+

@@ -1,0 +1,45 @@
+#!/bin/sh
+# What niri starts with the session. waybar and mako do not read XDG_CONFIG_DIRS, so they are told where the packaged
+# configuration is, unless the user has one.
+# The wallpaper comes in two shapes, and niri tells when a monitor is plugged in or out.
+C=${XDG_CONFIG_HOME:-$HOME/.config} W=/etc/xdg/wallace T=$HOME/.local/state/wallace/theme
+# The theme comes first: it makes the link $T, and mako and fuzzel do not start without the colours there.
+wallace theme apply
+wallpaper() {
+    wides=$1; set -- -i "$T/wallpaper-3024x1890.jpg" -m fill
+    for o in $wides; do set -- "$@" -o "$o" -i "$T/wallpaper-3440x1440.jpg" -m fill; done
+    swaybg "$@" >/dev/null 2>&1 & new=$!
+    # The old one goes when the new one is up, so that nothing flashes.
+    [ -z "${bg:-}" ] || { sleep 1; kill "$bg"; }
+    bg=$new
+}
+(
+    last=$(/usr/lib/wallace/wallace-wide); wallpaper "$last"
+    # gsettings tells when the theme changes. It would outlive the session, so it goes when niri's stream ends.
+    { gsettings monitor org.gnome.desktop.interface color-scheme & niri msg event-stream; kill $!; } | while read -r l; do
+        case $l in
+            Workspaces*) now=$(/usr/lib/wallace/wallace-wide); [ "$now" = "$last" ] || { last=$now; wallpaper "$now"; } ;;
+            color-scheme:*) wallace theme apply; wallpaper "$last" ;;
+        esac
+    done
+) &
+if [ -e "$C/mako/config" ]; then mako & else mako --config $W/mako/config & fi
+set --
+ls "$C"/waybar/config* >/dev/null 2>&1 || set -- -c $W/waybar/config.jsonc
+ls "$C"/waybar/style*.css >/dev/null 2>&1 || set -- "$@" -s "$T/waybar.css"
+waybar "$@" &
+# "wallace clipboard" shows this list. In memory, so what was copied, passwords too, is gone after logging out.
+# One watcher for each kind: an image often comes with a text beside it.
+export CLIPHIST_DB_PATH="$XDG_RUNTIME_DIR/cliphist/db"
+for t in text image; do wl-paste --type $t --watch cliphist store & done
+# The window that asks for a password when a program needs more rights.
+/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 &
+# Lock after 5 minutes idle, screens off after 10, and lock when asked to (loginctl lock-session). No sleep anywhere.
+swayidle -w timeout 300 wallace-lock timeout 600 'niri msg action power-off-monitors' lock wallace-lock &
+# The first questions, once: "Not now" and "Done" write the mark, so a window that was only closed comes back next time.
+[ -e "$HOME/.local/state/wallace/setup-done" ] ||
+    kitty --title 'wallace setup' sh -c 'wallace setup; printf "\nPress Enter to close this window. "; read -r _'
+# After them the keys, once: an empty first desktop says nothing. Cmd+Shift+O shows them again.
+seen=${XDG_STATE_HOME:-$HOME/.local/state}/wallace/keys-shown
+[ -e "$seen" ] || { sleep 1; niri msg action show-hotkey-overlay && mkdir -p "${seen%/*}" && : > "$seen"; }
+wait

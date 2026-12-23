@@ -11,8 +11,6 @@ counterpart of the Wallace 7.1 tps6598x.bind gate. The 7.1 write_window
 and wake_ms parameters are not needed: Aurora's transport already writes
 through window 0xa0 and polls for the controller after WAKEUP.
 
-Wallace tickets 305 and 2012.
-
 Signed-off-by: CJ Damsleth <kim@damsleth.no>
 ---
  drivers/usb/typec/tipd/spmi.c | 18 ++++++++++++++++++
@@ -27,13 +25,13 @@ index 32c3778871013..9cea41dba6fff 100644
  }
  
 +/*
-+ * Wallace (T6040 J614s, tickets 305/2012): nothing binds at boot unless
++ * Wallace (T6040 J614s): nothing binds at boot unless
 + * sn201202x.bind=1, so a daily kernel that carries this driver does no PD
 + * traffic until the attended experiment binds it by hand, e.g.
 + *   echo 1 > /sys/module/sn201202x/parameters/bind
 + *   echo <dev> > /sys/bus/spmi/drivers/sn201202x/bind
 + * Same gate as the Wallace 7.1 tps6598x.bind. The SPMI transactions stay
-+ * inside SPMI_SAFETY.md: the controller refuses every bare command but
++ * inside Wallace's limits: the controller refuses every bare command but
 + * WAKEUP, so this driver's SLEEP commands fail rather than reach the chip.
 + */
 +static bool bind;

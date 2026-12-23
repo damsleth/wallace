@@ -1,0 +1,6 @@
+// Flatpak's own rules file, which comes after this one, lets an administrator install programs and add sources without a password.
+// Wallace asks for it, as Flatpak's policy does without that file. Updates of what is installed still need none.
+polkit.addRule(function(action, subject) {
+    if (/^org\.freedesktop\.Flatpak\.((app|runtime)-(un)?install|modify-repo)$/.test(action.id))
+        return polkit.Result.AUTH_ADMIN_KEEP;
+});

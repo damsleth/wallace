@@ -18,9 +18,9 @@ hang the machine with nothing reported:
 - New nvme_apple.panic_on_rtkit_crash (default 0): panic on an ANS crash,
   so ramoops/pstore keep the crash log and the reason.
 
-Port of the Wallace 7.1 patch t6040-rtkit-crash-noio-nvmeroot (ticket
-5017) to Aurora's rtkit/nvme-apple (firmware-owned crash buffers and the
-inherited-session path are unchanged). Wallace ticket 2008.
+Port of the Wallace 7.1 patch t6040-rtkit-crash-noio-nvmeroot
+to Aurora's rtkit/nvme-apple (firmware-owned crash buffers and the
+inherited-session path are unchanged).
 
 Signed-off-by: CJ Damsleth <kim@damsleth.no>
 ---

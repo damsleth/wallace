@@ -2,8 +2,11 @@
 # 1.6.12 tag's commit (same tree, same b2sum). Built by scripts/pkg/av/build.sh; the root installs only the
 # splits its lock already has (see scripts/pkg/av/README.md).
 #
-# Packaging: Arch Linux (David Runge, Jan Alexander Steffens, Jan de Groot) and Arch Linux ARM (Kevin Mihelich).
-# ALARM notes:
+# Maintainer: David Runge
+# Maintainer: Jan Alexander Steffens (heftig)
+# Contributor: Jan de Groot
+
+# ALARM: Kevin Mihelich
 #  - remove pipewire-onnx package, onnxruntime makedepend, set -D onnxruntime=disabled
 #
 # Arch Linux ARM's PipeWire recipe (archlinuxarm/PKGBUILDs extra/pipewire at

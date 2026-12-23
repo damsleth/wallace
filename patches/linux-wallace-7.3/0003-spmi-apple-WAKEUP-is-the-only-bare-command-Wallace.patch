@@ -5,7 +5,7 @@ Subject: [PATCH 03/11] spmi: apple: WAKEUP is the only bare command (Wallace
  SPMI safety envelope)
 
 Aurora's controller sends RESET, SLEEP and SHUTDOWN to any SID. The same
-controller serves the system-PMU bus, and Wallace's docs/SPMI_SAFETY.md
+controller serves the system-PMU bus, and Wallace
 permits WAKEUP only (the 7.1 transport had a WAKEUP-only .cmd). Refuse the
 other three with -EOPNOTSUPP and a rate-limited warning, so a driver path
 that tries them (e.g. tipd SLEEP on probe failure or suspend) is visible
@@ -28,7 +28,7 @@ index fbdb9ba0e7f2a..aaf73344f78c3 100644
  static int spmi_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid)
  {
 +	/*
-+	 * Wallace SPMI_SAFETY.md: WAKEUP is the only bare command permitted. This
++	 * Wallace: WAKEUP is the only bare command permitted. This
 +	 * controller also serves the system-PMU bus, where RESET, SLEEP or
 +	 * SHUTDOWN to any SID could switch rails off; refuse them.
 +	 */

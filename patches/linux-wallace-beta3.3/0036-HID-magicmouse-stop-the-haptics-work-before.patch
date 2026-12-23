@@ -1,0 +1,91 @@
+From 91908d0cbb641c4dd4120b964af7925e0e9c0051 Mon Sep 17 00:00:00 2001
+From: Ryan Murray <ryan@aurorasilicon.org>
+Date: Mon, 21 Dec 2026 16:40:13 +1100
+Subject: [PATCH 36/54] HID: magicmouse: stop the haptics work before
+ hid_hw_stop()
+
+Since commit 2ae35f090d02 ("Input: destroy force-feedback device on input
+unregistration"), hid_hw_stop() runs apple_taptic_destroy(), which
+destroys the haptics workqueue. The trackpad is still on the list that a
+write to the haptic_press module parameter walks at that point, so such a
+write can queue work on a workqueue that is being destroyed.
+
+Take the trackpad off the list and cancel its haptics work before
+hid_hw_stop(), on removal and when probe fails.
+
+Signed-off-by: Ryan Murray <ryan@aurorasilicon.org>
+(cherry picked from commit 9c204d4f9f030da5916a7cd46f074519eec98508)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit ab9e57147a04378095c769607070d5a7ec6d476a)
+---
+ drivers/hid/hid-magicmouse.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/hid/hid-magicmouse.c b/drivers/hid/hid-magicmouse.c
+index 48a0633e41bc..1e50f4909d96 100644
+--- a/drivers/hid/hid-magicmouse.c
++++ b/drivers/hid/hid-magicmouse.c
+@@ -3304,7 +3304,12 @@ static int magicmouse_init_haptics(struct magicmouse_sc *msc, struct hid_device
+ 	return 0;
+ }
+ 
+-static void magicmouse_teardown_haptics(struct magicmouse_sc *msc)
++/*
++ * Stop everything of ours that queues work on the haptics workqueue. To be
++ * called before hid_hw_stop(): unregistering the input device destroys its
++ * force feedback device, and apple_taptic_destroy() the workqueue with it.
++ */
++static void magicmouse_quiesce_haptics(struct magicmouse_sc *msc)
+ {
+ 	if (!msc->haptics)
+ 		return;
+@@ -3316,11 +3321,18 @@ static void magicmouse_teardown_haptics(struct magicmouse_sc *msc)
+ 	magicmouse_cancel_clicks(msc);
+ 	cancel_work_sync(&msc->haptic_deep_work);
+ 	cancel_work_sync(&msc->haptic_deep_release_work);
++}
++
++static void magicmouse_teardown_haptics(struct magicmouse_sc *msc)
++{
++	if (!msc->haptics)
++		return;
++
++	magicmouse_quiesce_haptics(msc);
+ 
+ 	/*
+-	 * Tear the force feedback device down while msc is still valid: an
+-	 * open evdev fd would otherwise run it from input_dev_release() after
+-	 * devres has freed the driver state.
++	 * Unregistering the input device has destroyed its force feedback
++	 * device. This covers an input device that was never registered.
+ 	 */
+ 	if (msc->haptics->input_dev) {
+ 		input_ff_destroy(msc->haptics->input_dev);
+@@ -3343,6 +3355,10 @@ static int magicmouse_init_haptics(struct magicmouse_sc *msc,
+ 	return 0;
+ }
+ 
++static void magicmouse_quiesce_haptics(struct magicmouse_sc *msc)
++{
++}
++
+ static void magicmouse_teardown_haptics(struct magicmouse_sc *msc)
+ {
+ }
+@@ -3577,6 +3593,7 @@ static int magicmouse_probe(struct hid_device *hdev,
+ 	    is_usb_magictrackpad2(id->vendor, id->product))
+ 		timer_delete_sync(&msc->battery_timer);
+ 
++	magicmouse_quiesce_haptics(msc);
+ 	hid_hw_stop(hdev);
+ 	magicmouse_teardown_haptics(msc);
+ 
+@@ -3592,6 +3609,7 @@ static void magicmouse_remove(struct hid_device *hdev)
+ 		if (is_usb_magicmouse2(hdev->vendor, hdev->product) ||
+ 		    is_usb_magictrackpad2(hdev->vendor, hdev->product))
+ 			timer_delete_sync(&msc->battery_timer);
++		magicmouse_quiesce_haptics(msc);
+ 	}
+ 
+ 	hid_hw_stop(hdev);
+

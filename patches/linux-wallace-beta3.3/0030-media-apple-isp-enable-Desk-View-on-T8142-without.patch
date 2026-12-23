@@ -1,0 +1,132 @@
+From 2c258c7c88afd954e1b49243fc22a313036714e9 Mon Sep 17 00:00:00 2001
+From: Nick <nekreshen@yandex.ru>
+Date: Mon, 21 Dec 2026 21:07:01 +0700
+Subject: [PATCH 30/54] media: apple: isp: enable Desk View on T8142 without
+ BesProc tile GDC
+
+T8142 (ISP17a) supports CISP_CMD_CH_DESKVIEW_MODE_SET and sensor configuration 6's lower 4:3 Desk View crop (1920x1440 NV12 via SCL1), but its ISP omits the BesProc block and asserts on CISP_CMD_CH_TILE_GDC_ENABLE when preview/still tile GDC is enabled ("BesProc is removed/not present. Must disable TileGDC!").
+
+Split the BesProc tile GDC capability into apple_isp_hw.tile_gdc (set on T8132 to preserve existing behavior), gate the tile GDC enable and strength commands on isp->hw->tile_gdc, and set apple_isp_hw_t8142.desk_view = true so T8142 exposes "Desk View Camera" as a second V4L2 video device. Extend isp_test_desk_view_commands to cover both tile_gdc=true (T8132) and tile_gdc=false (T8142).
+
+Signed-off-by: Nick <nekreshen@yandex.ru>
+(cherry picked from commit 51b03d7365c886624187fa273cf461e71acc276b)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 5f744660d3106ebb45ff4f1229c196cd4a957c12)
+---
+ .../media/platform/apple/isp/isp-cam-test.c   | 24 ++++++++++++++++++-
+ drivers/media/platform/apple/isp/isp-cam.c    | 11 +++++----
+ drivers/media/platform/apple/isp/isp-drv.c    |  2 ++
+ drivers/media/platform/apple/isp/isp-drv.h    |  5 +++-
+ 4 files changed, 35 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/apple/isp/isp-cam-test.c b/drivers/media/platform/apple/isp/isp-cam-test.c
+index 013e76f0469d..6a49add7f99f 100644
+--- a/drivers/media/platform/apple/isp/isp-cam-test.c
++++ b/drivers/media/platform/apple/isp/isp-cam-test.c
+@@ -2058,6 +2058,14 @@ static void isp_test_desk_view_commands(struct kunit *test)
+ 		.scl1 = true,
+ 		.meta_size = ISP_META_SIZE_T8140,
+ 		.desk_view = true,
++		.tile_gdc = true,
++	};
++	static const struct apple_isp_hw hw_t8142 = {
++		.gen = ISP_GEN_T8140,
++		.fw_abi = ISP_FW_ABI_H17,
++		.scl1 = true,
++		.meta_size = ISP_META_SIZE_T8140,
++		.desk_view = true,
+ 	};
+ 	struct apple_isp *isp = isp_test_nv12_alloc(test, ISP_IMX958_2224_01);
+ 	struct isp_test_nv12_trace *trace;
+@@ -2083,7 +2091,7 @@ static void isp_test_desk_view_commands(struct kunit *test)
+ 	isp->frame_rate = 30;
+ 	isp->desk_frame_rate = 25;
+ 
+-	/* Desk View stream sends desk mode, tile GDC, and its own 25 fps rate. */
++	/* Desk View stream with tile_gdc sends desk mode, tile GDC, and its own 25 fps rate. */
+ 	isp->active_vbq = &isp->desk_vbq;
+ 	KUNIT_EXPECT_EQ(test, isp_ch_configure_capture(isp, 0), 0);
+ 	KUNIT_EXPECT_TRUE(test, isp->fw_desk_dirty);
+@@ -2097,6 +2105,20 @@ static void isp_test_desk_view_commands(struct kunit *test)
+ 	KUNIT_ASSERT_GE(test, i, 0);
+ 	KUNIT_EXPECT_EQ(test, trace->word[i][0], 25U * ISP_FRAME_RATE_SCALE);
+ 
++	/* T8142 (no BesProc tile GDC) sends desk mode only and omits tile GDC commands. */
++	memset(trace, 0, sizeof(*trace));
++	isp->hw = &hw_t8142;
++	isp->fw_desk_dirty = false;
++	KUNIT_EXPECT_EQ(test, isp_ch_configure_capture(isp, 0), 0);
++	KUNIT_EXPECT_TRUE(test, isp->fw_desk_dirty);
++	i = isp_test_find(trace, CISP_CMD_CH_DESKVIEW_MODE_SET);
++	KUNIT_ASSERT_GE(test, i, 0);
++	KUNIT_EXPECT_EQ(test, trace->word[i][0], 1U);
++	KUNIT_EXPECT_LT(test, isp_test_find(trace, CISP_CMD_CH_TILE_GDC_ENABLE), 0);
++	KUNIT_EXPECT_LT(test, isp_test_find(trace, CISP_CMD_CH_MAX_GDC_STRENGTH_GET), 0);
++	KUNIT_EXPECT_LT(test, isp_test_find(trace, CISP_CMD_CH_GDC_STRENGTH_SET), 0);
++	isp->hw = &hw_t8132;
++
+ 	/* Main stream does not send desk view commands and uses its own 30 fps rate. */
+ 	memset(trace, 0, sizeof(*trace));
+ 	isp->active_vbq = &isp->vbq;
+diff --git a/drivers/media/platform/apple/isp/isp-cam.c b/drivers/media/platform/apple/isp/isp-cam.c
+index 1c09a10cfc88..8c6aa0dd752d 100644
+--- a/drivers/media/platform/apple/isp/isp-cam.c
++++ b/drivers/media/platform/apple/isp/isp-cam.c
+@@ -692,12 +692,13 @@ static void isp_ch_desk_view(struct apple_isp *isp, u32 ch)
+ 
+ 	isp->fw_desk_dirty = true;
+ 	err = isp_cmd_ch_deskview_mode_set(isp, ch, 1);
+-	if (!err)
++	if (!err && isp->hw->tile_gdc) {
+ 		err = isp_cmd_ch_tile_gdc_enable(isp, ch, 1);
+-	if (!err)
+-		err = isp_cmd_ch_max_gdc_strength_get(isp, ch, strength);
+-	if (!err)
+-		err = isp_cmd_ch_gdc_strength_set(isp, ch, strength);
++		if (!err)
++			err = isp_cmd_ch_max_gdc_strength_get(isp, ch, strength);
++		if (!err)
++			err = isp_cmd_ch_gdc_strength_set(isp, ch, strength);
++	}
+ 	if (err)
+ 		dev_warn_once(isp->dev, "desk view setup refused: %d\n", err);
+ }
+diff --git a/drivers/media/platform/apple/isp/isp-drv.c b/drivers/media/platform/apple/isp/isp-drv.c
+index a006829c5fac..da855267341f 100644
+--- a/drivers/media/platform/apple/isp/isp-drv.c
++++ b/drivers/media/platform/apple/isp/isp-drv.c
+@@ -1728,6 +1728,7 @@ static const struct apple_isp_hw apple_isp_hw_t8132 = {
+ 	.fw_restore = true,
+ 	.deferred_start = true,
+ 	.desk_view = true,
++	.tile_gdc = true,
+ 	.fps60 = true,
+ };
+ 
+@@ -1780,6 +1781,7 @@ static const struct apple_isp_hw apple_isp_hw_t8142 = {
+ 	.lpdp = true,
+ 	.meta_size = ISP_META_SIZE_T8140,
+ 	.meta_exposure = true,
++	.desk_view = true,
+ 	.fps60 = true,
+ 
+ 	.fw_iova_mask = GENMASK_ULL(35, 0),
+diff --git a/drivers/media/platform/apple/isp/isp-drv.h b/drivers/media/platform/apple/isp/isp-drv.h
+index 08087496fff9..9e45c61882ed 100644
+--- a/drivers/media/platform/apple/isp/isp-drv.h
++++ b/drivers/media/platform/apple/isp/isp-drv.h
+@@ -306,9 +306,12 @@ struct apple_isp_hw {
+ 	 */
+ 	unsigned int fw_idle_ms;
+ 
+-	/* Expose Desk View (1920x1440 NV12, config 6 + tile GDC) as a second video device. */
++	/* Expose Desk View (1920x1440 NV12, config 6) as a second video device. */
+ 	bool desk_view;
+ 
++	/* Firmware has BesProc tile GDC hardware for Desk View dewarping. */
++	bool tile_gdc;
++
+ 	/* Offer 1080p60 / 720p60 / 480p60 from IMX958 sensor config 7 when fps60=Y. */
+ 	bool fps60;
+ };
+

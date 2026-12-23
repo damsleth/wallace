@@ -1,0 +1,57 @@
+#!/bin/bash
+# wallace-camera: the built-in camera
+#   wallace-camera status
+#   wallace-camera test     3 seconds of video, one picture in /tmp/wallace-camera.jpg
+# Only with a kernel that leaves the camera off at boot:
+#   wallace-camera on       start the camera
+#   wallace-camera enable   test, then on at every boot
+#   wallace-camera disable  no longer on at boot
+# The green light is wired to the sensor's power: no software can use the camera without it. "on" writes the image processor's
+# address filter and boots Apple's camera firmware.
+. /usr/lib/wallace/media-lib
+ARM=/sys/kernel/debug/wallace-arm/camera
+NODE=/proc/device-tree/isp@580000000
+READY="ready, it runs only while a program uses it"
+# the camera's tuning, from this Mac's macOS: put there by the installer, or by the lab's root builder
+SET=$(ls /usr/lib/firmware/{vendor/,}apple/isp_2224_01XX.dat 2>/dev/null | head -1)
+mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug
+
+missing() {
+    if off_here $NODE; then echo "the boot loader left the camera off: it needs the boot firmware of macOS 26.6.2"
+    else echo "the camera did not start: dmesg | grep -i isp"; fi
+}
+lab() { [ -e $ARM ] || { on; die "$1 does nothing here: this kernel starts the camera at every boot"; }; }
+on() {
+    local m n s
+    n=$(nodes apple-isp | head -1); [ -z "$n" ] || { echo "the camera is $READY: $n"; return; }
+    s=$(cat $ARM 2>/dev/null) || die "$(missing)"
+    [ "$s" != not-ready ] || die "the boot loader did not prepare the camera: look for 'kboot: ISP:' in its log"
+    [ -s "$SET" ] || echo "note: the camera's tuning file is missing: the picture will be untuned"
+    m=$(mark); echo 1 > $ARM || die "the kernel refused to enable the camera"
+    modprobe apple-isp 2>/dev/null
+    n=$(wait_node apple-isp); trouble "$m" && die "kernel messages above. The camera stays unused; reboot to clear it"
+    [ -n "$n" ] || die "no camera device after 10 seconds: dmesg | grep -i isp"
+    echo "the camera is $READY: $n"
+}
+snap() {
+    local n m; on; n=$(nodes apple-isp | head -1); m=$(mark)
+    echo "The green light must be on now, and off again about 5 seconds after the end."
+    timeout 30 ffmpeg -v error -y -f v4l2 -input_format nv12 -video_size 1920x1080 -i "$n" -t 3 -update 1 /tmp/wallace-camera.jpg ||
+        die "no picture"
+    trouble "$m" && die "kernel messages above"
+    # A black picture is no picture: mean brightness of the last frame
+    y=$(ffmpeg -v error -i /tmp/wallace-camera.jpg -vf scale=1:1,format=gray -f rawvideo - | od -An -tu1 | tr -d ' ')
+    echo "last picture: /tmp/wallace-camera.jpg, mean brightness ${y:-?} of 255"
+    [ "${y:-0}" -gt 8 ] || die "the picture is black"
+}
+case ${1:-} in
+    status) echo "camera    $(cat $ARM 2>/dev/null || { [ -n "$(nodes apple-isp)" ] && echo "$READY"; } || missing)"
+        echo "device    $(nodes apple-isp | tr '\n' ' ')"
+        echo "tuning    $([ -s "$SET" ] && echo present || echo missing)"
+        [ ! -e $ARM ] || echo "at boot   $(systemctl is-enabled wallace-camera.service 2>/dev/null)" ;;
+    on) on ;;
+    test) snap ;;
+    enable) lab enable; snap && systemctl enable wallace-camera.service ;;
+    disable) lab disable; systemctl disable wallace-camera.service; echo "off from the next boot" ;;
+    *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

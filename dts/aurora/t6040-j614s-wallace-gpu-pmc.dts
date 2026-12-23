@@ -2,7 +2,7 @@
 /*
  * Wallace GPU test, stage B on the Aurora 7.3 base: stage A plus the PMC voter interface and CLPC
  * (PMC writes voter floors and rail enables; apple,pmp holds it off until the PMP has bound). The GPU
- * stays disabled. Attended rig step (scope hazard 3).
+ * stays disabled.
  */
 
 #include "t6040-j614s-wallace-gpu-pmp.dts"

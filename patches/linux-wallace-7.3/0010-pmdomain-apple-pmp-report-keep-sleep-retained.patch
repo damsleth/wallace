@@ -18,7 +18,6 @@ behaviour is unchanged. The property is set only on pmp-gfx, in the DT
 variant used for the first s2idle tests.
 
 Mechanism as Aurora's pmgr-pwrstate sleep_retained (T8132 GPU).
-Wallace ticket 2019.
 
 Signed-off-by: CJ Damsleth <kim@damsleth.no>
 ---

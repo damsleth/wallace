@@ -1,0 +1,53 @@
+From 7bc0a9c9242478a280883f1e701fd9e09b49228e Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:50:56 +0100
+Subject: [PATCH 15/54] watchdog: apple: s2idle_timeout covers one sleep only
+ (Wallace)
+
+WD1 reaches about 178 s and nothing feeds it during a suspend-to-idle. A
+value left behind would reset a healthy machine in its next longer sleep.
+Take it at the sleep it was set for and clear it.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit cc39e97535c49261632b796127561d8839447f8c)
+---
+ drivers/watchdog/apple_wdt.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/watchdog/apple_wdt.c b/drivers/watchdog/apple_wdt.c
+index 5675115d1f1c..d3d53dfae326 100644
+--- a/drivers/watchdog/apple_wdt.c
++++ b/drivers/watchdog/apple_wdt.c
+@@ -116,11 +116,13 @@ MODULE_PARM_DESC(hibernation_restore_timeout,
+  * Wallace: a suspend-to-idle under test. A hang in it is a hard hang, as the watchdog stops with
+  * the system. With this set WD1 is armed instead, from before the first device suspends until
+  * after the last has resumed, so that a sleep that does not come back resets the machine.
++ * It covers one sleep and is 0 again: WD1 reaches no further than about 178 s and nothing feeds it
++ * in there, so a value left behind would reset a healthy machine in a longer sleep.
+  */
+ static unsigned int s2idle_timeout;
+ module_param(s2idle_timeout, uint, 0644);
+ MODULE_PARM_DESC(s2idle_timeout,
+-		 "Reset the machine if a suspend-to-idle takes longer than this many seconds (default 0: off, at most about 178)");
++		 "Reset the machine if the next suspend-to-idle takes longer than this many seconds (default 0: off, at most about 178; one sleep only)");
+ 
+ static struct apple_wdt *apple_wdt_instance;
+ 
+@@ -851,11 +853,14 @@ static bool apple_wdt_hw_armed(struct apple_wdt *wdt)
+ static int apple_wdt_prepare(struct device *dev)
+ {
+ 	struct apple_wdt *wdt = dev_get_drvdata(dev);
+-	unsigned int s = READ_ONCE(s2idle_timeout);
++	unsigned int s;
+ 
+-	if (!s || pm_suspend_target_state != PM_SUSPEND_TO_IDLE || wdt->reconfig ||
++	if (pm_suspend_target_state != PM_SUSPEND_TO_IDLE || wdt->reconfig ||
+ 	    apple_wdt_sleep_owned(dev))
+ 		return 0;
++	s = xchg(&s2idle_timeout, 0);
++	if (!s)
++		return 0;
+ 
+ 	writel_relaxed(0, wdt->regs + APPLE_WDT_WD1_CTRL);
+ 	writel_relaxed(0, wdt->regs + APPLE_WDT_WD1_CUR_TIME);
+

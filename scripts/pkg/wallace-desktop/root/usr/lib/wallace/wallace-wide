@@ -1,0 +1,3 @@
+#!/bin/sh
+# The names of niri's outputs that are wider than 2:1; pictures come in a tall and a wide shape.
+niri msg outputs | awk '/^Output/ {n = $NF; gsub(/[()]/, "", n)} /Current mode:/ {split($3, m, "x"); if (m[1] > 2 * m[2]) printf "%s ", n}'

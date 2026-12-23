@@ -1,0 +1,186 @@
+// Wallace Linux: the desktop session (/etc/niri/config.kdl, package wallace-desktop).
+// Your own settings go in ~/.config/niri/local.kdl: it is read last, so it adds to this file and wins over it.
+// A complete ~/.config/niri/config.kdl replaces this file instead.
+
+input {
+    // No xkb section: niri then takes the layout from the system setting (localectl; Norwegian Macintosh from
+    // wallace-release) and follows it. Anything in such a section, even options alone, makes niri ignore the setting.
+    // The setting's lv3:alt_switch makes both Option keys AltGr, so binds use Super (Cmd), Ctrl and Shift, never Alt.
+    touchpad {
+        tap
+        natural-scroll
+        dwt
+    }
+    // niri would ask logind to sleep; here the key sleeps, or opens the power menu while sleep is off (XF86PowerOff below, wallace-powerkey.service).
+    disable-power-key-handling
+}
+
+// The internal panel. Other outputs (HDMI) take their preferred mode and a scale from their size.
+output "eDP-1" {
+    mode "3024x1890"
+    scale 2
+}
+
+prefer-no-csd
+
+layout {
+    gaps 12
+    center-focused-column "never"
+    preset-column-widths {
+        proportion 0.33333
+        proportion 0.5
+        proportion 0.66667
+    }
+    default-column-width { proportion 0.5; }
+    focus-ring {
+        width 4
+    }
+    border {
+        off
+    }
+}
+
+// The theme's colours: the focus ring, and what shows behind the windows. The second file is the theme that is on
+// ("wallace theme"); it is missing until wallace-session has run once.
+include "/usr/share/wallace/themes/dark/niri.kdl"
+include optional=true "~/.local/state/wallace/theme/niri.kdl"
+
+environment {
+    ELECTRON_OZONE_PLATFORM_HINT "auto"
+    QT_QPA_PLATFORM "wayland;xcb"
+}
+
+cursor {
+    xcursor-theme "Adwaita"
+    xcursor-size 24
+}
+
+// Wallpaper, notifications, bar, and the idle lock. xwayland-satellite is started by niri when an X program needs it.
+spawn-at-startup "/usr/lib/wallace/wallace-session"
+
+// Closing the lid locks; niri switches the panel off by itself. logind puts the Mac to sleep (wallace-sleep).
+switch-events {
+    lid-close { spawn "wallace-lock"; }
+}
+
+screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+
+// wallace-session shows it once, at the first login.
+hotkey-overlay {
+    skip-at-startup
+    hide-not-bound
+}
+
+window-rule {
+    geometry-corner-radius 8
+    clip-to-geometry true
+}
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    match app-id="^org.pulseaudio.pavucontrol$"
+    match app-id="^wallace-popup$"
+    open-floating true
+}
+
+binds {
+    // Mod is Super (Cmd). Cmd+Shift+O shows this list.
+    Mod+Return hotkey-overlay-title="Terminal" { spawn "kitty"; }
+    Mod+Space repeat=false hotkey-overlay-title="Wallace menu" { spawn "wallace" "menu"; }
+    Mod+D hotkey-overlay-title="Start a program" { spawn "fuzzel"; }
+    Mod+Shift+Q repeat=false { close-window; }
+    Mod+H { focus-column-left; }
+    Mod+J { focus-window-down; }
+    Mod+K { focus-window-up; }
+    Mod+L { focus-column-right; }
+    Mod+Left  { focus-column-left; }
+    Mod+Down  { focus-window-down; }
+    Mod+Up    { focus-window-up; }
+    Mod+Right { focus-column-right; }
+    Mod+Ctrl+H { move-column-left; }
+    Mod+Ctrl+J { move-window-down; }
+    Mod+Ctrl+K { move-window-up; }
+    Mod+Ctrl+L { move-column-right; }
+    Mod+F { fullscreen-window; }
+    Mod+Shift+F { maximize-column; }
+    Mod+Shift+Space { toggle-window-floating; }
+    Mod+E hotkey-overlay-title="Files" { spawn "nautilus" "--new-window"; }
+    Mod+B hotkey-overlay-title="Browser" { spawn "firefox"; }
+    Mod+Shift+T repeat=false hotkey-overlay-title="Light or dark" { spawn "wallace" "theme" "toggle"; }
+    Mod+Shift+V repeat=false hotkey-overlay-title="Clipboard history" { spawn "wallace" "clipboard"; }
+    Mod+Shift+E hotkey-overlay-title="Power menu" { spawn "wallace-power"; }
+    XF86PowerOff repeat=false allow-when-locked=true { spawn "sh" "-c" "wallace-sleep key || pgrep -x swaylock || wallace-power"; }
+
+    Mod+Page_Down { focus-workspace-down; }
+    Mod+Page_Up   { focus-workspace-up; }
+    Mod+Ctrl+Page_Down { move-column-to-workspace-down; }
+    Mod+Ctrl+Page_Up   { move-column-to-workspace-up; }
+    Mod+1 { focus-workspace 1; }
+    Mod+2 { focus-workspace 2; }
+    Mod+3 { focus-workspace 3; }
+    Mod+4 { focus-workspace 4; }
+    Mod+5 { focus-workspace 5; }
+    Mod+6 { focus-workspace 6; }
+    Mod+7 { focus-workspace 7; }
+    Mod+8 { focus-workspace 8; }
+    Mod+9 { focus-workspace 9; }
+    Mod+Shift+1 { move-column-to-workspace 1; }
+    Mod+Shift+2 { move-column-to-workspace 2; }
+    Mod+Shift+3 { move-column-to-workspace 3; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Mod+Shift+5 { move-column-to-workspace 5; }
+    Mod+Shift+6 { move-column-to-workspace 6; }
+    Mod+Shift+7 { move-column-to-workspace 7; }
+    Mod+Shift+8 { move-column-to-workspace 8; }
+    Mod+Shift+9 { move-column-to-workspace 9; }
+
+    // niri extras.
+    Mod+O repeat=false { toggle-overview; }
+    Mod+R { switch-preset-column-width; }
+    Mod+Minus { set-column-width "-10%"; }
+    Mod+Plus { set-column-width "+10%"; }
+    Mod+Comma { consume-window-into-column; }
+    Mod+Period { expel-window-from-column; }
+    Mod+W { toggle-column-tabbed-display; }
+    Mod+Shift+P { power-off-monitors; }
+    Mod+Shift+O { show-hotkey-overlay; }
+    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
+
+    // macOS-style: Ctrl+Cmd+Q locks, Ctrl+Shift+Cmd+3/4/5 take screenshots (there is no Print key), 6 films, A draws on one.
+    Mod+Ctrl+Q hotkey-overlay-title="Lock the screen" { spawn "wallace-lock"; }
+    Mod+Ctrl+Shift+3 { screenshot-screen; }
+    Mod+Ctrl+Shift+4 { screenshot; }
+    Mod+Ctrl+Shift+5 { screenshot-window; }
+    Mod+Ctrl+Shift+6 repeat=false hotkey-overlay-title="Record the screen, or stop" { spawn "wallace" "record"; }
+    Mod+Ctrl+Shift+A repeat=false hotkey-overlay-title="Pick an area and draw on it" { spawn "wallace" "annotate"; }
+
+    // A text console, also when the desktop hangs a program: Ctrl+Cmd+F2, with or without fn, or Ctrl+Option+fn+F2.
+    // Back to the desktop from there: Cmd+Left, or Cmd+fn+F1.
+    Ctrl+Super+F2 allow-when-locked=true hotkey-overlay-title="Text console (back: Cmd+Left)" { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+Super+F3 allow-when-locked=true hotkey-overlay-title=null { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+    Ctrl+Super+XF86MonBrightnessUp allow-when-locked=true hotkey-overlay-title=null { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+Super+XF86LaunchA allow-when-locked=true hotkey-overlay-title=null { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+    Ctrl+ISO_Level3_Shift+F2 allow-when-locked=true hotkey-overlay-title=null { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+ISO_Level3_Shift+F3 allow-when-locked=true hotkey-overlay-title=null { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+
+    // Laptop keys through wallace-keys, which reports a missing device. F1/F2 screen brightness, F3 overview, F4 launcher,
+    // F7-F9 media, F10-F12 sound. F5 and F6 send microphone mute and sleep on this keyboard; here they are the keyboard
+    // backlight, and Cmd+F5 mutes the microphone.
+    XF86MonBrightnessUp allow-when-locked=true { spawn "wallace-keys" "bright" "up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "wallace-keys" "bright" "down"; }
+    XF86KbdBrightnessUp allow-when-locked=true { spawn "wallace-keys" "kbd" "up"; }
+    XF86KbdBrightnessDown allow-when-locked=true { spawn "wallace-keys" "kbd" "down"; }
+    XF86Sleep allow-when-locked=true { spawn "wallace-keys" "kbd" "up"; }
+    XF86AudioMicMute allow-when-locked=true { spawn "wallace-keys" "kbd" "down"; }
+    Mod+XF86AudioMicMute allow-when-locked=true hotkey-overlay-title=null { spawn "wallace-keys" "mic" "toggle"; }
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "wallace-keys" "vol" "up"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "wallace-keys" "vol" "down"; }
+    XF86AudioMute allow-when-locked=true { spawn "wallace-keys" "vol" "mute"; }
+    XF86AudioPlay allow-when-locked=true { spawn "playerctl" "play-pause"; }
+    XF86AudioPrev allow-when-locked=true { spawn "playerctl" "previous"; }
+    XF86AudioNext allow-when-locked=true { spawn "playerctl" "next"; }
+    XF86LaunchA repeat=false { toggle-overview; }
+    XF86Search { spawn "fuzzel"; }
+    XF86LaunchB { spawn "fuzzel"; }
+}
+
+include optional=true "~/.config/niri/local.kdl"

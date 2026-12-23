@@ -1,0 +1,5 @@
+# Read by update-aura. aura shows the picture that comes first after it, so Stage 2 is made from both files.
+if [[ -s /usr/lib/aurora-boot/aura.bin && -s /usr/lib/aurora-boot/wallace.logo ]]; then
+    AURA=/run/wallace-aura.bin
+    cat /usr/lib/aurora-boot/aura.bin /usr/lib/aurora-boot/wallace.logo > $AURA.$$ && mv $AURA.$$ $AURA || unset AURA
+fi

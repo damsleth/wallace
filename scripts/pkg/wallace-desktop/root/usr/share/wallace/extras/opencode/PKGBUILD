@@ -1,0 +1,33 @@
+# OpenCode, its maker's own build. "wallace extras" builds this package on the owner's Mac and gives the version. Wallace does
+# not pass it on: it holds finished programs, and bun's LGPL runtime, that come without source.
+pkgname=opencode
+pkgver=${WALLACE_PKGVER:?set by wallace extras}
+pkgrel=1
+pkgdesc="Coding agent for the terminal"
+arch=(aarch64)
+url="https://opencode.ai"
+license=(MIT)
+depends=(glibc)
+makedepends=(cosign jq)
+options=(!strip !debug)     # strip would cut off the part that bun runs
+_n=cli-linux-arm64
+source=("https://registry.npmjs.org/@opencode/$_n/-/$_n-$pkgver.tgz"
+        "attestations.json::https://registry.npmjs.org/-/npm/v1/attestations/@opencode%2f$_n@$pkgver")
+noextract=("$_n-$pkgver.tgz")
+sha256sums=(SKIP SKIP)
+
+# OpenCode has no lasting key: Sigstore vouches that OpenCode's release workflow made this very file, and the statement names
+# the version, so an older file cannot pass for a newer one. Their own install script checks nothing.
+verify() {
+    jq '.attestations[] | select(.predicateType == "https://slsa.dev/provenance/v1").bundle' attestations.json > opencode.sigstore
+    [ "$(jq -r '.dsseEnvelope.payload | @base64d | fromjson | .subject[].name' opencode.sigstore)" = "pkg:npm/%40opencode/$_n@$pkgver" ]
+    cosign verify-blob-attestation --bundle opencode.sigstore --type https://slsa.dev/provenance/v1 \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity https://github.com/anomalyco/opencode/.github/workflows/release.yml@refs/heads/dev "$_n-$pkgver.tgz"
+}
+
+package() {
+    mkdir -p "$pkgdir/usr/bin"
+    bsdtar -xOf "$_n-$pkgver.tgz" package/bin/opencode > "$pkgdir/usr/bin/opencode"
+    chmod 755 "$pkgdir/usr/bin/opencode"
+}

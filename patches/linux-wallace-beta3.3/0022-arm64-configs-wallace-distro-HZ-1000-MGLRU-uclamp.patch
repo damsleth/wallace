@@ -1,0 +1,60 @@
+From 8d96062234e2fba8a25e04cba70a9b8e812c5e88 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 23:51:29 +0100
+Subject: [PATCH 22/54] arm64: configs: wallace_distro: HZ 1000, MGLRU, uclamp,
+ fq_codel, NR_CPUS 64
+
+Settings that decide how the machine feels, compared with the configs of
+Asahi, Aurora and Arch Linux ARM:
+
+- HZ 1000 instead of 250, as all three;
+- MGLRU on, as Aurora: better page aging under memory pressure;
+- uclamp, as Asahi and Aurora: user space can bound a task's CPU frequency;
+- fq_codel built in: systemd asks for it as the default qdisc, and without it
+  the network ran on pfifo_fast;
+- NR_CPUS 64 instead of 512, so a cpumask is one word;
+- quiet console level 3, so that loglevel=4 shows errors and the boot logo;
+- a 256 KiB log buffer, and no CoreSight, which this SoC does not have.
+
+None of the expensive debug options were on (lockdep, KASAN, DEBUG_VM,
+DEBUG_LIST, page poisoning, SLUB debugging by default), so none go off.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 01187f3d8f398e1bc75f62f61c07f062f311ba2d)
+---
+ arch/arm64/configs/wallace_distro.config | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/configs/wallace_distro.config b/arch/arm64/configs/wallace_distro.config
+index c9184fae8b99..402dabca854a 100644
+--- a/arch/arm64/configs/wallace_distro.config
++++ b/arch/arm64/configs/wallace_distro.config
+@@ -329,7 +329,6 @@ CONFIG_NET_SCH_CODEL=m
+ CONFIG_NET_SCH_DRR=m
+ CONFIG_NET_SCH_ETS=m
+ CONFIG_NET_SCH_FQ=m
+-CONFIG_NET_SCH_FQ_CODEL=m
+ CONFIG_NET_SCH_FQ_PIE=m
+ CONFIG_NET_SCH_GRED=m
+ CONFIG_NET_SCH_HFSC=m
+@@ -1024,3 +1023,19 @@ CONFIG_MODULE_COMPRESS=y
+ CONFIG_MODULE_COMPRESS_ZSTD=y
+ CONFIG_MODULE_COMPRESS_ALL=y
+ CONFIG_MODULE_DECOMPRESS=y
++
++# Speed and power on a laptop (compared with Asahi's, Aurora's and ALARM's configs)
++# HZ: all three run 1000; schedutil and preemption react four times as fast, an idle CPU has no tick either way.
++CONFIG_HZ_1000=y
++# One word per cpumask instead of eight: the machine has 14 CPUs.
++CONFIG_NR_CPUS=64
++CONFIG_UCLAMP_TASK=y
++CONFIG_UCLAMP_TASK_GROUP=y
++CONFIG_LRU_GEN=y
++CONFIG_LRU_GEN_ENABLED=y
++# systemd's sysctl makes fq_codel the default queue discipline; before, the kernel had none and used pfifo_fast.
++CONFIG_NET_SCH_FQ_CODEL=y
++CONFIG_LOG_BUF_SHIFT=18
++# loglevel=4 then means errors only and still draws the boot logo, which a "quiet" level suppresses.
++CONFIG_CONSOLE_LOGLEVEL_QUIET=3
++# CONFIG_CORESIGHT is not set
+

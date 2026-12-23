@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * The image's tree: Aurora's J614s tree, everything on, but for its deep sleep, which reset the Mac on firmware 26.6.2.
+ * In its place the suspend-to-idle that has passed on this Mac.
+ */
+#include "t6040-j614s.dts"
+#include "t6040-j614s-wallace-f1-sleep.dtsi"
+
+&t6040_sleep { status = "disabled"; };
+
+&smc {
+	/delete-property/ apple,sleep-pmvc;
+	/delete-property/ apple,sleep-wake-type;
+};
+
+/* The GPU's firmware runs through the sleep. */
+&pmp_gfx { apple,sleep-retained; };
+
+/*
+ * The port controllers as in the sleep that passed (there the right-hand one alone was on): no sleep command (SSPS S3),
+ * not put to sleep while idle, no wake by a port.
+ */
+&hpm0 {
+	/delete-property/ apple,sleep-ssps;
+	/delete-property/ apple,event-irq-in-sleep;
+	/delete-property/ wakeup-source;
+};
+
+&hpm1 {
+	/delete-property/ apple,sleep-ssps;
+	/delete-property/ apple,event-irq-in-sleep;
+	/delete-property/ wakeup-source;
+};
+
+&hpm2 {
+	/delete-property/ apple,sleep-ssps;
+	/delete-property/ apple,event-irq-in-sleep;
+	/delete-property/ wakeup-source;
+};
+
+&hpm5 {
+	/delete-property/ apple,sleep-ssps;
+	/delete-property/ apple,event-irq-in-sleep;
+};

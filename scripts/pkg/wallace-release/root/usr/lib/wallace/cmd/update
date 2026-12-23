@@ -1,0 +1,89 @@
+#!/bin/bash
+# wallace update    bring this system to the newest version; the one you have stays in the boot menu
+#   wallace update --check    only say whether there is one ("wallace status" asks this way)
+#
+# All packages come from one frozen version, named in the mirror list /etc/pacman.d/wallace-mirrorlist, which pacman.conf includes
+# for each repository. The channel's pointer says which version is the newest: one line, "<channel> <version>", with a
+# signature beside it. Only a key in wallace-keyring counts: pacman trusts others too, but not to choose the version.
+# An older version than the present one is refused, so nobody can bring back old faults with an old pointer.
+#
+# With the live mirrors on ("wallace software live on"), their packages are updated in the same transaction, after ours. One that
+# does not go with the new version stops it: pacman says which, and nothing has changed.
+#
+# Without that mirror list (the older root images) it is "pacman -Syu" from the live mirrors, and nothing is kept.
+set -euo pipefail
+export LC_ALL=C
+LIST=/etc/pacman.d/wallace-mirrorlist KEYS=/usr/share/pacman/keyrings/wallace.gpg SOFTWARE=/usr/lib/wallace/cmd/software
+stop() { echo "wallace update: STOP: $*" >&2; exit 1; }
+
+libraries() {
+    /usr/lib/wallace/wallace-check-libs || {
+        echo; echo "STOP: the libraries above are gone after this update, and the screen may stay dark after a restart. First reinstall the old"
+        echo "package from /var/cache/pacman/pkg: sudo pacman -U <file>"; exit 1; }
+}
+
+finished() { /usr/lib/wallace/wallace-snapshot finished; }   # with nothing newer to install, pacman runs no hook that does it
+ready() {  # after an update that was cut off, by a power loss for example; sets "again"
+    local lock=/var/lib/pacman/db.lck
+    # A running pacman keeps its lock open. Other tools may only have made the file, but none of them outlives a restart.
+    exec 9> /run/wallace-update.lock; flock 9   # two of these at once: the other's pacman may lock right after our check
+    if [ -e $lock ]; then
+        [ "$(stat -c %Y $lock)" -lt "$(sed -n 's/^btime //p' /proc/stat)" ] && [ -z "$(find /proc/[0-9]*/fd -lname $lock 2>/dev/null)" ] ||
+            stop "another program is installing or removing software. Wait until it is done. If there is none, restart, and try again."
+        rm -f $lock; echo "An earlier update was cut off. Its lock is removed."
+    fi
+    exec 9>&-
+    again=(); ! /usr/lib/wallace/wallace-snapshot resume | grep . || again=(--overwrite '*')   # files that are there, and in no list
+}
+
+newest() {  # prints the version the channel points to
+    local name version line
+    curl -fsSL --fail-early --connect-timeout 10 -m 60 -o "$T/pointer" "$POINTERS/$CHANNEL" -o "$T/pointer.sig" "$POINTERS/$CHANNEL.sig" 2> "$T/curl" ||
+        stop "cannot read the $CHANNEL channel: $(tail -1 "$T/curl")"
+    # GOODSIG alone: a revoked or expired key gives another word, and gpgv may still end with 0.
+    gpgv --keyring "$KEYS" --status-fd 1 "$T/pointer.sig" "$T/pointer" > "$T/gpgv" 2>/dev/null && grep -q '^\[GNUPG:\] GOODSIG ' "$T/gpgv" ||
+        stop "the $CHANNEL channel is not signed by Wallace. Nothing was changed."
+    line=$(cat "$T/pointer"); read -r name version <<< "$line"
+    [ "$name" = "$CHANNEL" ] && [[ $version =~ ^20[0-9]{2}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] && [ "$line" = "$name $version" ] ||
+        stop "this is not a pointer of the $CHANNEL channel. Nothing was changed."
+    echo "$version"
+}
+
+if [ "${1:-}" != --check ] && [ "$(id -u)" != 0 ]; then exec sudo "$0" "$@"; fi
+if [ ! -e $LIST ]; then
+    [ "${1:-}" != --check ] || exit 3
+    echo "No copy of this system is kept. If something breaks: an older root image, or the old package from /var/cache/pacman/pkg."
+    ready; pacman -Syu "${again[@]}"; finished; libraries; exit
+fi
+
+. /etc/wallace/update.conf
+T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+old=$(sed -nE 's|^Server = .*/snap-([0-9.]+)-\$repo$|\1|p' $LIST)
+[ -n "$old" ] || stop "$LIST names no version"
+new=$(newest); order=$(vercmp "$new" "$old")
+if [ "${1:-}" = --check ]; then
+    if [ "$order" = 1 ]; then echo "$new available (wallace update)"; else echo none; fi
+    exit
+fi
+[ "$order" != -1 ] || stop "the $CHANNEL channel offers $new, which is older than this system's $old. Nothing was changed."
+case $(findmnt -no FSROOT /) in /snapshots/*) stop 'this is an older copy, started from the boot menu. To keep it: "wallace rollback". Else restart, and update then.' ;; esac
+
+echo "This system is on $old, the $CHANNEL channel on $new."
+printf 'Server = %s/snap-%s-$repo\n' "$PACKAGES" "$new" > "$T/list"
+sed "s|^\(Include *= *\)$LIST\$|\1$T/list|" /etc/pacman.conf > "$T/pacman.conf"
+grep -q "$T/list" "$T/pacman.conf" || stop "/etc/pacman.conf does not include $LIST"
+ready
+# The mirror list itself changes last: the copy of this system is made on the way, and must keep its own.
+if ! pacman --config "$T/pacman.conf" -Syyu "${again[@]}"; then
+    ! "$SOFTWARE" 2> /dev/null | grep '^Installed, but' ||
+        echo 'If pacman names one of these above, remove it (sudo pacman -Rs <name>) and run "wallace update" again.'
+    rm -rf /var/lib/pacman/sync   # lists of the new version; the next -Sy brings the right ones
+    [ ! -e /.snapshots/updating ] || stop "the update did not finish; see above. Run \"wallace update\" again. If that does not help: restart, choose the newest \"before the update\" in the boot menu, and run \"wallace rollback\"."
+    stop "pacman did not finish; see above. This system stays on $old."
+fi
+finished
+install -m 644 "$T/list" "$LIST.new"; mv "$LIST.new" $LIST
+libraries
+"$SOFTWARE" | grep -A99 '^Installed, but' || :
+echo "This system is on $new. Restart to use all of it. If something is wrong then: choose \"before the update\" in the boot menu,"
+echo "and run \"wallace rollback\"."

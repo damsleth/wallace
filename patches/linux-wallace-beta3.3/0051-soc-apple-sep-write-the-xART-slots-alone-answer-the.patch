@@ -1,0 +1,1739 @@
+From b3decf36c4a88f5f6a838a157db96b3387e50877 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 08:08:55 +0100
+Subject: [PATCH 51/54] soc: apple: sep: write the xART slots alone, answer the
+ enclave truly, count on the disk (Wallace)
+
+Ported from 9189356d3dbe and 02b47ec3d9cd (wallace/f3-touchid-20261222) to
+beta3.3, without their wallace.sep= argument and consent file: user space
+decides when the driver is loaded.
+
+- The page cache writes this partition in 16 KiB buffers and slots are
+  36 KiB apart, so each slot write also rewrote up to 12 KiB of the
+  neighbouring records, which are macOS's. Slots are written and read with
+  bios of exactly their 4 KiB blocks, on a partition opened O_EXCL, and read
+  back. A queue set to write through is refused: nothing would be flushed.
+- A write that did not go cleanly is judged by what the disk then holds. The
+  enclave hears "done", "failed", or nothing if the disk does not tell. No
+  more writes follow in that boot. This replaces beta3.3's PendingDelete
+  retries, which took the error of a write for its result, and their KUnit
+  tests.
+- repair_disk() is gone: only macOS cleans the store.
+- Both shared roots are saved before the first write. A ledger on the root
+  says which boot policy had its one window for a session record from before
+  Linux, and setup may rewrite one such record, as the owner's exception says.
+- /dev/sep-pnon is not published: it is outside the exception.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/soc/apple/dt.rs         |   7 +
+ drivers/soc/apple/sbio.rs       |  16 +-
+ drivers/soc/apple/sep.rs        |  29 +-
+ drivers/soc/apple/shim.h        |   1 +
+ drivers/soc/apple/shim.rs       |  42 +-
+ drivers/soc/apple/sks.rs        |   9 +
+ drivers/soc/apple/store_shim.c  |  46 +-
+ drivers/soc/apple/wallace.rs    | 179 +++++++
+ drivers/soc/apple/xart_apfs.rs  |   6 +-
+ drivers/soc/apple/xart_guard.rs | 106 ++++-
+ drivers/soc/apple/xart_store.rs | 806 ++++++++------------------------
+ 11 files changed, 593 insertions(+), 654 deletions(-)
+ create mode 100644 drivers/soc/apple/wallace.rs
+
+diff --git a/drivers/soc/apple/dt.rs b/drivers/soc/apple/dt.rs
+index 15e0cf718c69..c658e6ba00b5 100644
+--- a/drivers/soc/apple/dt.rs
++++ b/drivers/soc/apple/dt.rs
+@@ -202,6 +202,13 @@ pub(crate) fn preboot_uuid() -> Option<[u8; 16]> {
+     Some(uuid.b)
+ }
+ 
++/// SHA-256 of this boot's LocalPolicy manifest: it changes with every boot object enrolled for
++/// Linux, and with it the enclave rewrites one session record (see `xart_guard`).
++pub(crate) fn policy_hash() -> Result<[u8; 32]> {
++    let node = sep_node().ok_or(ENODEV)?;
++    crate::image::sha256(node.bytes(c"local-policy-manifest")?)
++}
++
+ /// Enables the SEP and its DART for a warm attach, on boards whose device
+ /// tree describes a usable enclave.
+ ///
+diff --git a/drivers/soc/apple/sbio.rs b/drivers/soc/apple/sbio.rs
+index 2bd7b41630eb..de6e94229059 100644
+--- a/drivers/soc/apple/sbio.rs
++++ b/drivers/soc/apple/sbio.rs
+@@ -2771,13 +2771,15 @@ impl SepData {
+                 e
+             );
+         }
+-        if let Err(e) = self.register_pnon() {
+-            dev_err_ratelimited!(
+-                self.dev,
+-                "bringup: could not publish /dev/{}: {:?}\n",
+-                crate::pnon_dev::DEVICE_NAME,
+-                e
+-            );
++        if crate::wallace::OFFER_PNON {
++            if let Err(e) = self.register_pnon() {
++                dev_err_ratelimited!(
++                    self.dev,
++                    "bringup: could not publish /dev/{}: {:?}\n",
++                    crate::pnon_dev::DEVICE_NAME,
++                    e
++                );
++            }
+         }
+         if let Err(e) = self.register_key() {
+             dev_err_ratelimited!(
+diff --git a/drivers/soc/apple/sep.rs b/drivers/soc/apple/sep.rs
+index e4aee52fb007..07d705aaf37f 100644
+--- a/drivers/soc/apple/sep.rs
++++ b/drivers/soc/apple/sep.rs
+@@ -63,6 +63,7 @@ mod store;
+ mod transfer;
+ mod trusted;
+ mod userbag;
++mod wallace;
+ mod xarm;
+ mod xars;
+ mod xart_apfs;
+@@ -1479,19 +1480,17 @@ impl SepData {
+                     ),
+                     _ => {}
+                 }
+-                let (slots, records, revision, malformed, duplicates, repaired, writable) =
+-                    store.summary();
++                let (slots, records, revision, malformed, duplicates, writable) = store.summary();
+                 let base = store.base();
+                 dev_info_ratelimited!(
+                     dev,
+-                    "xART: APFS-resolved .gl extent (base {:#x}); {} slots, {} live records, max revision {}, {} malformed, {} duplicate, {} repaired; writes {}\n",
++                    "xART: APFS-resolved .gl extent (base {:#x}); {} slots, {} live records, max revision {}, {} malformed, {} duplicate; writes {}\n",
+                     base,
+                     slots,
+                     records,
+                     revision,
+                     malformed,
+                     duplicates,
+-                    repaired,
+                     if writable { "ENABLED" } else { "disabled" }
+                 );
+                 Some(store)
+@@ -2954,6 +2953,9 @@ impl SepData {
+ 
+         let os_uuid = self.xarm.lock().os_uuid;
+         let serviced = self.with_store(|store| {
++            if store.unknown() {
++                return None;
++            }
+             let done = xarm::service(
+                 req,
+                 &payload,
+@@ -2962,11 +2964,22 @@ impl SepData {
+                 PROTECTED_DATA_AVAILABLE,
+                 os_uuid,
+             );
+-            (done, store.writes_enabled())
++            (!store.unknown()).then_some((done, store.writes_enabled()))
+         });
+-        let Some((done, writable)) = serviced else {
+-            self.fail_xarm(req.tag);
+-            return;
++        let (done, writable) = match serviced {
++            Some(Some(done)) => done,
++            Some(None) => {
++                dev_err_ratelimited!(
++                    self.dev,
++                    "xART: op 0x{:02x} gets no answer: what the disk holds is not known. The enclave stops here; restart, and start macOS first\n",
++                    req.opcode
++                );
++                return;
++            }
++            None => {
++                self.fail_xarm(req.tag);
++                return;
++            }
+         };
+ 
+         if !writable
+diff --git a/drivers/soc/apple/shim.h b/drivers/soc/apple/shim.h
+index be02ca44395e..6366ae23d782 100644
+--- a/drivers/soc/apple/shim.h
++++ b/drivers/soc/apple/shim.h
+@@ -95,6 +95,7 @@ long sep_store_read(void *handle, long long off, void *buf, size_t len);
+ long sep_store_write(void *handle, long long off, const void *buf,
+ 			    size_t len);
+ int sep_store_sync(void *handle);
++int sep_store_block_rw(void *handle, long long off, void *buf, size_t len, int write);
+ int sep_store_sync_parent(void *handle);
+ 
+ /* -- sha_shim.c --------------------------------------------------------- */
+diff --git a/drivers/soc/apple/shim.rs b/drivers/soc/apple/shim.rs
+index 61089b84d691..e2a05461dce5 100644
+--- a/drivers/soc/apple/shim.rs
++++ b/drivers/soc/apple/shim.rs
+@@ -18,6 +18,13 @@ extern "C" {
+     fn sep_store_read(handle: *mut c_void, off: i64, buf: *mut c_void, len: usize) -> c_long;
+     fn sep_store_write(handle: *mut c_void, off: i64, buf: *const c_void, len: usize) -> c_long;
+     fn sep_store_sync(handle: *mut c_void) -> c_int;
++    fn sep_store_block_rw(
++        handle: *mut c_void,
++        off: i64,
++        buf: *mut c_void,
++        len: usize,
++        write: c_int,
++    ) -> c_int;
+     fn sep_store_sync_parent(handle: *mut c_void) -> c_int;
+     fn sep_random_bytes(buf: *mut c_void, len: usize) -> c_int;
+ }
+@@ -147,20 +154,18 @@ impl StoreFile {
+         Ok(())
+     }
+ 
+-    pub(crate) fn read_block_exact(&self, off: u64, buf: &mut [u8]) -> Result<()> {
+-        // SAFETY: `handle` remains live and `buf` is writable for its length.
+-        let n = result_of(unsafe {
+-            sep_store_read(
++    /// Reads whole 4 KiB blocks of a block device from the disk, past the page cache.
++    pub(crate) fn read_block_exact(&self, off: u64, buf: &mut KVec<u8>) -> Result<()> {
++        // SAFETY: `handle` remains live, and `buf` is kmalloc memory writable for its length.
++        kernel::error::to_result(unsafe {
++            sep_store_block_rw(
+                 self.handle,
+                 off as i64,
+                 buf.as_mut_ptr().cast::<c_void>(),
+                 buf.len(),
++                0,
+             )
+-        })?;
+-        if n != buf.len() {
+-            return Err(EIO);
+-        }
+-        Ok(())
++        })
+     }
+ 
+     pub(crate) fn write_all(&self, off: u64, buf: &[u8]) -> Result<()> {
+@@ -183,20 +188,19 @@ impl StoreFile {
+         Ok(())
+     }
+ 
+-    pub(crate) fn write_block_exact(&self, off: u64, buf: &[u8]) -> Result<()> {
+-        // SAFETY: `handle` remains live and `buf` is readable for its length.
+-        let n = result_of(unsafe {
+-            sep_store_write(
++    /// Writes whole 4 KiB blocks of a block device: these and no others, past the page cache.
++    pub(crate) fn write_block_exact(&self, off: u64, buf: &KVec<u8>) -> Result<()> {
++        // SAFETY: `handle` remains live, and `buf` is kmalloc memory readable for its length; the
++        // shim only reads it when writing the device.
++        kernel::error::to_result(unsafe {
++            sep_store_block_rw(
+                 self.handle,
+                 off as i64,
+-                buf.as_ptr().cast::<c_void>(),
++                buf.as_ptr().cast_mut().cast::<c_void>(),
+                 buf.len(),
++                1,
+             )
+-        })?;
+-        if n != buf.len() {
+-            return Err(EIO);
+-        }
+-        Ok(())
++        })
+     }
+ 
+     pub(crate) fn sync(&self) -> Result<()> {
+diff --git a/drivers/soc/apple/sks.rs b/drivers/soc/apple/sks.rs
+index 83f7947d8777..c37b1d61b565 100644
+--- a/drivers/soc/apple/sks.rs
++++ b/drivers/soc/apple/sks.rs
+@@ -767,6 +767,15 @@ impl SepData {
+                 return false;
+             }
+         };
++        // Wallace: one setup, ever. An unfinished one is not repeated by itself: each try may cost
++        // another of macOS's records.
++        if !crate::wallace::take_window(true) {
++            dev_err_ratelimited!(
++                self.dev,
++                "sks: Wallace: the one setup is used up or its ledger is unreadable; no keybag is created\n"
++            );
++            return false;
++        }
+         let slot = proof.slot();
+         // A later boot compares this with Linux's list to tell whether the
+         // create left anything.
+diff --git a/drivers/soc/apple/store_shim.c b/drivers/soc/apple/store_shim.c
+index abbb37b65e66..ba9a6af14caf 100644
+--- a/drivers/soc/apple/store_shim.c
++++ b/drivers/soc/apple/store_shim.c
+@@ -12,13 +12,16 @@
+  */
+ 
+ #include <linux/cred.h>
++#include <linux/bio.h>
+ #include <linux/blkdev.h>
+ #include <linux/err.h>
+ #include <linux/file.h>
+ #include <linux/fs.h>
+ #include <linux/fs_struct.h>
++#include <linux/pagemap.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched.h>
++#include <linux/sizes.h>
+ #include <linux/types.h>
+ 
+ #include "shim.h"
+@@ -99,8 +102,10 @@ void *sep_store_open_ro(const char *path)
+ 
+ void *sep_store_open_block(const char *path, int writable)
+ {
++	/* For writing it is ours alone: no mount and no other exclusive opener beside us. */
+ 	struct file *f = open_as_kernel(path,
+-					writable ? O_RDWR | O_LARGEFILE : O_RDONLY | O_LARGEFILE,
++					writable ? O_RDWR | O_EXCL | O_LARGEFILE :
++						   O_RDONLY | O_LARGEFILE,
+ 					0);
+ 
+ 	if (IS_ERR(f))
+@@ -110,6 +115,16 @@ void *sep_store_open_block(const char *path, int writable)
+ 		filp_close(f, NULL);
+ 		return NULL;
+ 	}
++	/*
++	 * The drive has a cache. A queue that says it has none sends no flush, and sep_store_sync()
++	 * would call a record durable that is not (Wallace).
++	 */
++	if (writable && !bdev_write_cache(file_bdev(f))) {
++		pr_err("apple_sep: %s: the queue is set to write through, so nothing would be flushed; not writing\n",
++		       path);
++		filp_close(f, NULL);
++		return NULL;
++	}
+ 	return f;
+ }
+ 
+@@ -244,6 +259,35 @@ int sep_store_sync(void *handle)
+ 	return vfs_fsync((struct file *)handle, 0);
+ }
+ 
++/*
++ * Reads or writes exactly these 4 KiB blocks of the block device, by a bio of their own. Not through
++ * the page cache: its buffers are as large as a page here (16 KiB), so a slot written through it
++ * would rewrite up to 12 KiB of the neighbouring records, and a read would answer from memory and
++ * not from the disk (Wallace). @buf is kmalloc() memory.
++ */
++int sep_store_block_rw(void *handle, long long off, void *buf, size_t len, int write)
++{
++	struct file *f = handle;
++	struct block_device *bdev;
++	int ret;
++
++	if (!S_ISBLK(file_inode(f)->i_mode) || (write && !(f->f_mode & FMODE_WRITE)))
++		return -EBADF;
++	bdev = file_bdev(f);
++	if (off < 0 || !len || !IS_ALIGNED(off | len, SZ_4K) ||
++	    bdev_logical_block_size(bdev) > SZ_4K ||
++	    off > bdev_nr_bytes(bdev) || len > bdev_nr_bytes(bdev) - off)
++		return -EINVAL;
++
++	ret = bdev_rw_virt(bdev, off >> SECTOR_SHIFT, buf, len,
++			   write ? REQ_OP_WRITE : REQ_OP_READ);
++	/* Whoever reads the device node must not get the old bytes. Clean pages only; none of ours. */
++	if (write)
++		invalidate_inode_pages2_range(f->f_mapping, off >> PAGE_SHIFT,
++					      (off + len - 1) >> PAGE_SHIFT);
++	return ret;
++}
++
+ /*
+  * Flushes the directory that holds an open store file. fsync() of the file
+  * itself is not guaranteed to make its name in that directory durable, so a
+diff --git a/drivers/soc/apple/wallace.rs b/drivers/soc/apple/wallace.rs
+new file mode 100644
+index 000000000000..5c9be25a669f
+--- /dev/null
++++ b/drivers/soc/apple/wallace.rs
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: GPL-2.0-only
++//! Wallace: what may happen once to the xART records shared with macOS is counted on the disk, not
++//! in memory. See [`Ledger`].
++
++use crate::shim::StoreFile;
++use crate::xart_store::crc32_ieee;
++use kernel::prelude::*;
++
++/// Session records that predate Linux and that one window may rewrite. Aurora allows three, for a
++/// cold-boot M1.
++pub(crate) const SETUP_REWRITES: u32 = 1;
++
++/// Whether `/dev/sep-pnon` is published. It is outside the owner's exception.
++pub(crate) const OFFER_PNON: bool = false;
++
++/// What Linux has ever done to records it did not create. On the root, so that a restart does not
++/// start it again.
++pub(crate) struct Ledger {
++    /// Every boot policy whose window is used up.
++    windows: KVec<[u8; 32]>,
++    /// Session records that predate Linux and were rewritten.
++    pub(crate) sessions: u32,
++    /// Writes of the two shared roots. The enclave writes them at setup and at every match, for
++    /// every system, so they are counted and not limited.
++    pub(crate) roots: [u32; 2],
++}
++
++const LEDGER_PATH: &CStr = c"/var/lib/aurora-sep-wallace-ledger.bin";
++const LEDGER_MAGIC: &[u8; 8] = b"WSEPLED2";
++/// Magic, sessions, roots, number of policies, the policies, CRC. One size, inside one block of the
++/// root file system, so that a rewrite is whole or not there.
++const LEDGER_LEN: usize = 2048;
++const LEDGER_HEAD: usize = 24;
++const LEDGER_POLICIES: usize = (LEDGER_LEN - LEDGER_HEAD - 4) / 32;
++/// `keybag.rs`'s and `xart_guard.rs`'s files: neither exists before the first ledger.
++const KEYBAG_PATH: &CStr = c"/var/lib/aurora-sep-keybag.bin";
++
++fn size_of_file(path: &CStr) -> Result<Option<u64>> {
++    match StoreFile::open_readonly(path) {
++        Ok(file) => file.size().map(Some),
++        Err(e) if e == ENOENT => Ok(None),
++        Err(e) => Err(e),
++    }
++}
++
++impl Ledger {
++    /// `Ok(None)`: there is none. Anything that is not whole is an error, never a fresh start.
++    pub(crate) fn read() -> Result<Option<Ledger>> {
++        let file = match StoreFile::open_readonly(LEDGER_PATH) {
++            Ok(file) => file,
++            Err(e) if e == ENOENT => return Ok(None),
++            Err(e) => return Err(e),
++        };
++        if file.size()? != LEDGER_LEN as u64 {
++            return Err(EIO);
++        }
++        let mut raw = KVec::with_capacity(LEDGER_LEN, GFP_KERNEL)?;
++        raw.resize(LEDGER_LEN, 0, GFP_KERNEL)?;
++        file.read_exact(0, &mut raw)?;
++        let word = |at: usize| u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
++        let count = word(20) as usize;
++        if raw[..8] != LEDGER_MAGIC[..]
++            || word(LEDGER_LEN - 4) != crc32_ieee(&raw[..LEDGER_LEN - 4])
++            || count > LEDGER_POLICIES
++        {
++            return Err(EIO);
++        }
++        let mut windows = KVec::with_capacity(count + 1, GFP_KERNEL)?;
++        for policy in raw[LEDGER_HEAD..LEDGER_HEAD + 32 * count].chunks_exact(32) {
++            let mut window = [0u8; 32];
++            window.copy_from_slice(policy);
++            windows.push(window, GFP_KERNEL)?;
++        }
++        Ok(Some(Ledger {
++            windows,
++            sessions: word(8),
++            roots: [word(12), word(16)],
++        }))
++    }
++
++    fn write(&self) -> Result<()> {
++        if self.windows.len() > LEDGER_POLICIES {
++            return Err(ENOSPC);
++        }
++        let mut raw = KVec::with_capacity(LEDGER_LEN, GFP_KERNEL)?;
++        raw.resize(LEDGER_LEN, 0, GFP_KERNEL)?;
++        raw[..8].copy_from_slice(LEDGER_MAGIC);
++        for (at, value) in [
++            (8, self.sessions),
++            (12, self.roots[0]),
++            (16, self.roots[1]),
++            (20, self.windows.len() as u32),
++        ] {
++            raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
++        }
++        for (i, window) in self.windows.iter().enumerate() {
++            let at = LEDGER_HEAD + 32 * i;
++            raw[at..at + 32].copy_from_slice(window);
++        }
++        let crc = crc32_ieee(&raw[..LEDGER_LEN - 4]);
++        raw[LEDGER_LEN - 4..].copy_from_slice(&crc.to_le_bytes());
++        let (file, _) = StoreFile::open_host(LEDGER_PATH)?;
++        file.write_all(0, &raw)?;
++        file.sync()?;
++        file.sync_parent()
++    }
++
++    /// Makes the ledger before the store is armed for the first time. One that is damaged, or gone
++    /// while anything else of an earlier setup is there, is an error: the driver does not start.
++    pub(crate) fn begin() -> Result<()> {
++        let made = match Ledger::read()? {
++            Some(_) => return Ok(()),
++            None => {
++                crate::xart_guard::Previous::read()?.is_empty()
++                    && size_of_file(KEYBAG_PATH)?.is_none()
++                    && size_of_file(crate::xart_guard::OWNED_PATH)?.unwrap_or(0) == 0
++            }
++        };
++        if !made {
++            return Err(ENOENT);
++        }
++        Ledger {
++            windows: KVec::new(),
++            sessions: 0,
++            roots: [0; 2],
++        }
++        .write()
++    }
++
++    /// Notes one rewrite. It must not fail the enclave's write: at shutdown the root is already
++    /// read-only while the enclave still saves its records.
++    pub(crate) fn note(kind: u8) {
++        let noted = Ledger::read().and_then(|ledger| {
++            let mut ledger = ledger.ok_or(ENOENT)?;
++            match kind {
++                1 | 2 => ledger.roots[usize::from(kind - 1)] += 1,
++                _ => ledger.sessions += 1,
++            }
++            ledger.write()
++        });
++        if let Err(e) = noted {
++            pr_warn!("Wallace: a rewrite of a kind-{} record is not in the ledger ({:?})\n", kind, e);
++        }
++    }
++
++    pub(crate) fn window_used(&self, policy: &[u8; 32]) -> bool {
++        self.windows.iter().any(|used| used == policy)
++    }
++}
++
++/// Takes the one window in which the enclave may rewrite a session record from before Linux: one per
++/// boot policy, ever, whether or not anything comes of it, and noted on
++/// the disk before it opens. A keybag that is being made for the first time (`setup`) gets it only if
++/// no such record was ever rewritten, and before setup nothing else can use it up. On every ordinary
++/// boot this is `false`.
++pub(crate) fn take_window(setup: bool) -> bool {
++    let taken = crate::dt::policy_hash().and_then(|policy| {
++        let earlier = crate::xart_guard::Previous::read()?.sessions;
++        let mut ledger = Ledger::read()?.ok_or(ENOENT)?;
++        let refused = if setup {
++            earlier != 0 || ledger.sessions != 0
++        } else {
++            ledger.windows.is_empty()
++        };
++        if refused || ledger.window_used(&policy) {
++            return Ok(false);
++        }
++        ledger.windows.push(policy, GFP_KERNEL)?;
++        ledger.write()?;
++        Ok(true)
++    });
++    match taken {
++        Ok(taken) => taken,
++        Err(e) => {
++            pr_err!("Wallace: no window for a record from before Linux: its ledger cannot be used ({:?})\n", e);
++            false
++        }
++    }
++}
+diff --git a/drivers/soc/apple/xart_apfs.rs b/drivers/soc/apple/xart_apfs.rs
+index a4b70d714b3b..b19dcc8d3985 100644
+--- a/drivers/soc/apple/xart_apfs.rs
++++ b/drivers/soc/apple/xart_apfs.rs
+@@ -53,7 +53,7 @@ const MOD: u64 = 0xffff_ffff;
+ 
+ trait ApfsIo {
+     fn size(&self) -> Result<u64>;
+-    fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
++    fn read_block_exact(&self, offset: u64, buf: &mut KVec<u8>) -> Result<()>;
+ }
+ 
+ impl ApfsIo for shim::StoreFile {
+@@ -61,7 +61,7 @@ impl ApfsIo for shim::StoreFile {
+         shim::StoreFile::size(self)
+     }
+ 
+-    fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
++    fn read_block_exact(&self, offset: u64, buf: &mut KVec<u8>) -> Result<()> {
+         shim::StoreFile::read_block_exact(self, offset, buf)
+     }
+ }
+@@ -683,7 +683,7 @@ mod tests {
+             Ok(self.total_blocks * BLOCK as u64)
+         }
+ 
+-        fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
++        fn read_block_exact(&self, offset: u64, buf: &mut KVec<u8>) -> Result<()> {
+             if offset % BLOCK as u64 != 0 || buf.len() != BLOCK {
+                 return Err(EINVAL);
+             }
+diff --git a/drivers/soc/apple/xart_guard.rs b/drivers/soc/apple/xart_guard.rs
+index d1de5f81c800..77edbac73755 100644
+--- a/drivers/soc/apple/xart_guard.rs
++++ b/drivers/soc/apple/xart_guard.rs
+@@ -147,6 +147,10 @@ fn with_window<T>(why: Rewrite, f: impl FnOnce() -> T) -> T {
+     if WINDOW_STARTED.xchg(true, Relaxed) {
+         return f();
+     }
++    // Wallace: once per boot policy, not once per boot.
++    if !crate::wallace::take_window(false) {
++        return f();
++    }
+     WINDOW_OPEN.store(why as u32, Relaxed);
+     let result = f();
+     WINDOW_OPEN.store(0, Relaxed);
+@@ -297,7 +301,8 @@ pub(crate) fn close_policy_window() {
+ pub(crate) fn save_previous(key: &Key, value: &[u8]) -> Result<()> {
+     let (file, _created) = StoreFile::open_host(PREVIOUS_PATH)?;
+     file.sync_parent()?;
+-    let end = file.size()?;
++    // Over a last entry that a crash cut short: its rewrite never went ahead.
++    let end = Previous::of(&file)?.end;
+     let mut head = [0u8; 32];
+     head[..4].copy_from_slice(PREVIOUS_MAGIC);
+     head[4] = key.kind;
+@@ -310,6 +315,59 @@ pub(crate) fn save_previous(key: &Key, value: &[u8]) -> Result<()> {
+     file.sync()
+ }
+ 
++/// What [`PREVIOUS_PATH`] says was ever rewritten: each entry is durable before its rewrite.
++pub(crate) struct Previous {
++    /// Session records from before Linux.
++    pub(crate) sessions: u32,
++    /// Which of the shared roots have their value from before Linux in the file.
++    roots: [bool; 2],
++    end: u64,
++}
++
++impl Previous {
++    pub(crate) fn read() -> Result<Previous> {
++        match StoreFile::open_readonly(PREVIOUS_PATH) {
++            Ok(file) => Previous::of(&file),
++            Err(e) if e == ENOENT => Ok(Previous { sessions: 0, roots: [false; 2], end: 0 }),
++            Err(e) => Err(e),
++        }
++    }
++
++    pub(crate) fn is_empty(&self) -> bool {
++        self.end == 0
++    }
++
++    fn of(file: &StoreFile) -> Result<Previous> {
++        const HEAD: u64 = 32;
++        let size = file.size()?;
++        let mut seen = Previous { sessions: 0, roots: [false; 2], end: 0 };
++        while size - seen.end >= HEAD {
++            let mut head = [0u8; HEAD as usize];
++            file.read_exact(seen.end, &mut head)?;
++            let len = u64::from(u32::from_le_bytes([head[24], head[25], head[26], head[27]]));
++            if &head[..4] != PREVIOUS_MAGIC || len > crate::xart_store::MAX_VALUE as u64 {
++                return Err(EIO);
++            }
++            if size - seen.end - HEAD < len {
++                break;
++            }
++            let mut value = KVec::with_capacity(len as usize, GFP_KERNEL)?;
++            value.resize(len as usize, 0, GFP_KERNEL)?;
++            file.read_exact(seen.end + HEAD, &mut value)?;
++            if crc32_ieee(&value) != u32::from_le_bytes([head[28], head[29], head[30], head[31]]) {
++                return Err(EIO);
++            }
++            match head[4] {
++                kind @ (1 | 2) => seen.roots[usize::from(kind - 1)] = true,
++                3 | 4 => seen.sessions += 1,
++                _ => return Err(EIO),
++            }
++            seen.end += HEAD + len;
++        }
++        Ok(seen)
++    }
++}
++
+ const ENTRY_SIZE: usize = 32;
+ const ENTRY_MAGIC: &[u8; 4] = b"AXGO";
+ const ALLOW_MAGIC: &[u8; 4] = b"AXGA";
+@@ -616,6 +674,12 @@ pub(crate) struct Guard<F: ListFile = HostListFile> {
+     window_used: bool,
+     /// Pre-Linux kind-4 rewrites used during this boot's window/setup.
+     setup_rewrites: u32,
++    /// How many of them there may be.
++    setup_limit: u32,
++    /// Whether each shared root's value from before Linux is saved. A root is not written before.
++    roots_saved: [bool; 2],
++    /// Writes of the shared roots this boot.
++    root_writes: [u32; 2],
+     /// Why the write just allowed rewrites an existing record; its previous
+     /// value is saved first.
+     save_previous: Option<Rewrite>,
+@@ -638,6 +702,9 @@ impl Guard {
+             // Only to create the list if absent; the handle closes here.
+             StoreFile::open_host(OWNED_PATH).map(|_| HostListFile),
+         );
++        // Unreadable counts as not saved: then saving fails too, and the driver does not start.
++        guard.roots_saved = Previous::read().map_or([false; 2], |previous| previous.roots);
++        guard.setup_limit = crate::wallace::SETUP_REWRITES;
+         guard.allowance = take_allowance();
+         guard.report = true;
+         guard
+@@ -660,6 +727,9 @@ impl<F: ListFile> Guard<F> {
+             allowance: None,
+             window_used: false,
+             setup_rewrites: 0,
++            setup_limit: MAX_KEYBAG_SETUP_REWRITES,
++            roots_saved: [true; 2],
++            root_writes: [0; 2],
+             save_previous: None,
+             window: open_window,
+             boot_policy: boot_policy_open,
+@@ -804,6 +874,13 @@ impl<F: ListFile> Guard<F> {
+     pub(crate) fn check(&mut self, key: &Key, write: bool) -> Result<()> {
+         let existed = self.existed.contains(key);
+         let owned = self.owned.contains(key);
++        if key.kind <= 2 && self.level == 1 {
++            // Every system on this Mac needs both roots: never without one, and no write
++            // before the value from before Linux is saved (Store::set_guard does that).
++            if !write || !self.root_saved(key.kind) {
++                return Err(self.refuse(key, write));
++            }
++        }
+         match decide(self.level, key, existed, owned) {
+             Verdict::Allow => Ok(()),
+             Verdict::Adopt if !write => Ok(()),
+@@ -868,7 +945,7 @@ impl<F: ListFile> Guard<F> {
+         let why = (self.window)()?;
+         match why {
+             Rewrite::PolicyChange | Rewrite::KeybagCreate => {
+-                if self.window_used || self.setup_rewrites >= MAX_KEYBAG_SETUP_REWRITES {
++                if self.window_used || self.setup_rewrites >= self.setup_limit {
+                     return None;
+                 }
+                 self.window_used = true;
+@@ -876,7 +953,7 @@ impl<F: ListFile> Guard<F> {
+                 Some(why)
+             }
+             Rewrite::KeybagSetup => {
+-                if self.setup_rewrites >= MAX_KEYBAG_SETUP_REWRITES || !self.was_read(key) {
++                if self.setup_rewrites >= self.setup_limit || !self.was_read(key) {
+                     return None;
+                 }
+                 self.window_used = true;
+@@ -892,6 +969,29 @@ impl<F: ListFile> Guard<F> {
+         self.save_previous.take()
+     }
+ 
++    pub(crate) fn root_saved(&self, kind: u8) -> bool {
++        self.roots_saved[usize::from(kind - 1)]
++    }
++
++    /// The previous value of `key` is saved, and its rewrite goes ahead.
++    pub(crate) fn note_saved(&mut self, key: &Key) {
++        if key.kind <= 2 {
++            self.roots_saved[usize::from(key.kind - 1)] = true;
++        } else {
++            crate::wallace::Ledger::note(key.kind);
++        }
++    }
++
++    /// The store wrote `key`.
++    pub(crate) fn note_written(&mut self, key: &Key) {
++        if key.kind <= 2 {
++            let writes = &mut self.root_writes[usize::from(key.kind - 1)];
++            *writes += 1;
++            pr_info_ratelimited!("xART guard: shared root kind {} rewritten, {} this boot\n", key.kind, *writes);
++            crate::wallace::Ledger::note(key.kind);
++        }
++    }
++
+     /// The previous value could not be saved: the rewrite is refused after
+     /// all.
+     pub(crate) fn refuse_unsaved(&mut self, key: &Key, why: Rewrite, e: Error) {
+diff --git a/drivers/soc/apple/xart_store.rs b/drivers/soc/apple/xart_store.rs
+index 47e66ea29c2e..6efce08eae43 100644
+--- a/drivers/soc/apple/xart_store.rs
++++ b/drivers/soc/apple/xart_store.rs
+@@ -53,41 +53,9 @@ impl Key {
+     }
+ }
+ 
+-pub(crate) trait XartIo {
+-    fn size(&self) -> Result<u64>;
+-    fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()>;
+-    fn write_block_exact(&self, offset: u64, buf: &[u8]) -> Result<()>;
+-    fn sync(&self) -> Result<()>;
+-}
+-
+-impl XartIo for shim::StoreFile {
+-    fn size(&self) -> Result<u64> {
+-        shim::StoreFile::size(self)
+-    }
+-
+-    fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+-        shim::StoreFile::read_block_exact(self, offset, buf)
+-    }
+-
+-    fn write_block_exact(&self, offset: u64, buf: &[u8]) -> Result<()> {
+-        shim::StoreFile::write_block_exact(self, offset, buf)
+-    }
+-
+-    fn sync(&self) -> Result<()> {
+-        shim::StoreFile::sync(self)
+-    }
+-}
+-
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-enum SlotState {
+-    Free,
+-    Live,
+-    PendingDelete,
+-}
+-
+ #[derive(Clone, Copy)]
+ struct Slot {
+-    state: SlotState,
++    used: bool,
+     key: Key,
+     len: u32,
+     crc: u32,
+@@ -96,32 +64,20 @@ struct Slot {
+ 
+ impl Slot {
+     const FREE: Slot = Slot {
+-        state: SlotState::Free,
++        used: false,
+         key: Key::root(0),
+         len: 0,
+         crc: 0,
+         revision: 0,
+     };
+ 
+-    fn is_free(&self) -> bool {
+-        self.state == SlotState::Free
+-    }
+-
+-    fn is_live(&self) -> bool {
+-        self.state == SlotState::Live
+-    }
+-
+     fn matches(&self, key: &Key) -> bool {
+-        self.is_live() && self.key == *key
+-    }
+-
+-    fn mark_pending_delete(&mut self) {
+-        self.state = SlotState::PendingDelete;
++        self.used && self.key == *key
+     }
+ }
+ 
+-pub(crate) struct Store<I: XartIo = shim::StoreFile> {
+-    file: I,
++pub(crate) struct Store {
++    file: shim::StoreFile,
+     /// Byte offset of the APFS-resolved gigalocker extent in the container.
+     base: u64,
+     slots: KVec<Slot>,
+@@ -130,7 +86,9 @@ pub(crate) struct Store<I: XartIo = shim::StoreFile> {
+     valid_records: usize,
+     malformed_records: usize,
+     duplicate_records: usize,
+-    repaired_records: usize,
++    /// A write whose fate the disk would not tell: the enclave gets no more answers, as if
++    /// the power had gone in that moment.
++    unknown: bool,
+     /// Set with `xart_guard`: refuses writes to records Linux did not create.
+     guard: Option<crate::xart_guard::Guard>,
+     /// Live keys whose reads were delivered to the enclave while this store is
+@@ -156,6 +114,62 @@ fn le64(bytes: &[u8], off: usize) -> u64 {
+     ])
+ }
+ 
++/// The record in a slot, if macOS would take it for one. Empty slots give `None` too.
++fn parse(raw: &[u8]) -> Option<Slot> {
++    let mut uuid = [0u8; 16];
++    uuid.copy_from_slice(&raw[KEY_UUID..KEY_UUID + 16]);
++    let slot = Slot {
++        used: true,
++        key: Key { kind: raw[KEY_KIND], uuid },
++        len: le32(raw, LENGTH),
++        crc: le32(raw, CRC),
++        revision: le64(raw, REVISION),
++    };
++    let len = slot.len as usize;
++    let valid = valid_key(&slot.key)
++        && (1..=MAX_VALUE).contains(&len)
++        && crc32_ieee(&raw[PAYLOAD..PAYLOAD + len]) == slot.crc;
++    valid.then_some(slot)
++}
++
++/// Asks the disk again: a flush or a read that failed says nothing about what the disk holds. Only
++/// while failures come at once: the enclave waits for its answer, and one that ran into the
++/// drive's own timeout is not repeated.
++fn insist(mut ask: impl FnMut() -> Result<()>) -> Result<()> {
++    const PATIENCE_NS: u64 = 200_000_000;
++    let start = shim::boottime_ns();
++    let mut last = ask();
++    for _ in 0..2 {
++        if last.is_ok() || shim::boottime_ns().saturating_sub(start) > PATIENCE_NS {
++            break;
++        }
++        last = ask();
++    }
++    last
++}
++
++/// Everything a change of the store allocates, before it writes anything: running out of memory
++/// between the new record and the removal of the old would leave both.
++struct Buffers {
++    zero: KVec<u8>,
++    back: KVec<u8>,
++}
++
++impl Buffers {
++    fn new() -> Result<Buffers> {
++        let filled = |len| -> Result<KVec<u8>> {
++            let mut buf = KVec::with_capacity(len, GFP_KERNEL)?;
++            buf.resize(len, 0, GFP_KERNEL)?;
++            Ok(buf)
++        };
++        Ok(Buffers {
++            zero: filled(DELETE_SIZE)?,
++            // The whole slot, also after its first block alone was written: that is what counts.
++            back: filled(SLOT_SIZE)?,
++        })
++    }
++}
++
+ fn valid_key(key: &Key) -> bool {
+     (1..=4).contains(&key.kind) && (key.kind > 2 || key.uuid == [0; 16])
+ }
+@@ -199,12 +213,9 @@ impl Store {
+         Self::open_file(file, writes_enabled, base)
+     }
+ 
+-}
+-
+-impl<I: XartIo> Store<I> {
+     /// Complete record validation using the same handle with which APFS
+     /// ownership was resolved, avoiding a close/reopen window.
+-    fn open_file(file: I, arm_writes: bool, base: u64) -> Result<Store<I>> {
++    fn open_file(file: shim::StoreFile, arm_writes: bool, base: u64) -> Result<Store> {
+         let size = file.size()?;
+         if base % BLOCK_SIZE as u64 != 0 || STORE_SIZE % BLOCK_SIZE as u64 != 0 {
+             return Err(EINVAL);
+@@ -233,7 +244,7 @@ impl<I: XartIo> Store<I> {
+             valid_records: 0,
+             malformed_records: 0,
+             duplicate_records: 0,
+-            repaired_records: 0,
++            unknown: false,
+             guard: None,
+             delivered_reads: crate::xart_guard::DeliveredReads::new(),
+         };
+@@ -246,12 +257,14 @@ impl<I: XartIo> Store<I> {
+             return Err(ENODATA);
+         }
+         if arm_writes && (store.malformed_records != 0 || store.duplicate_records != 0) {
++            pr_err!(
++                "xART: {} damaged and {} doubled records, as an interrupted write leaves them. Not writing. macOS cleans its store when it starts: boot it once\n",
++                store.malformed_records,
++                store.duplicate_records
++            );
+             return Err(EIO);
+         }
+         store.writes_enabled = arm_writes;
+-        if arm_writes {
+-            store.repair_disk()?;
+-        }
+         Ok(store)
+     }
+ 
+@@ -266,34 +279,15 @@ impl<I: XartIo> Store<I> {
+         for idx in 0..self.slots.len() {
+             self.file
+                 .read_block_exact(self.base + Self::slot_offset(idx), &mut raw)?;
+-            let kind = raw[KEY_KIND];
+-            if kind == 0 {
++            if raw[KEY_KIND] == 0 {
+                 continue;
+             }
+-
+-            let mut uuid = [0u8; 16];
+-            uuid.copy_from_slice(&raw[KEY_UUID..KEY_UUID + 16]);
+-            let key = Key { kind, uuid };
+-            let len = le32(&raw, LENGTH) as usize;
+-            let crc = le32(&raw, CRC);
+-            let revision = le64(&raw, REVISION);
+-            let valid = valid_key(&key)
+-                && (1..=MAX_VALUE).contains(&len)
+-                && crc32_ieee(&raw[PAYLOAD..PAYLOAD + len.min(MAX_VALUE)]) == crc;
+-
+-            if !valid {
++            let Some(candidate) = parse(&raw) else {
+                 self.malformed_records += 1;
+                 continue;
+-            }
+-
+-            self.revision = self.revision.max(revision);
+-            let candidate = Slot {
+-                state: SlotState::Live,
+-                key,
+-                len: len as u32,
+-                crc,
+-                revision,
+             };
++            let Slot { key, revision, .. } = candidate;
++            self.revision = self.revision.max(revision);
+ 
+             if let Some(old) = self.find(&key) {
+                 self.duplicate_records += 1;
+@@ -308,31 +302,7 @@ impl<I: XartIo> Store<I> {
+             }
+         }
+ 
+-        self.valid_records = self.live_count();
+-        Ok(())
+-    }
+-
+-    fn live_count(&self) -> usize {
+-        self.slots.iter().filter(|slot| slot.is_live()).count()
+-    }
+-
+-    /// Removes malformed records and duplicate losers only after the mapping
+-    /// has passed its complete read-only scan and both root records exist.
+-    fn repair_disk(&mut self) -> Result<()> {
+-        let mut header = KVec::with_capacity(DELETE_SIZE, GFP_KERNEL)?;
+-        header.resize(DELETE_SIZE, 0, GFP_KERNEL)?;
+-
+-        for idx in 0..self.slots.len() {
+-            if self.slots[idx].is_live() {
+-                continue;
+-            }
+-            self.file
+-                .read_block_exact(self.base + Self::slot_offset(idx), &mut header)?;
+-            if header[KEY_KIND] != 0 {
+-                self.delete_slot(idx)?;
+-                self.repaired_records += 1;
+-            }
+-        }
++        self.valid_records = self.slots.iter().filter(|slot| slot.used).count();
+         Ok(())
+     }
+ 
+@@ -353,44 +323,71 @@ impl<I: XartIo> Store<I> {
+         self.slots
+             .iter()
+             .enumerate()
+-            .filter(|(_, slot)| slot.is_free())
++            .filter(|(_, slot)| !slot.used)
+             .nth(skip)
+             .map(|(idx, _)| idx)
+     }
+ 
+-    fn write_zero_block(&self, slot: usize) -> Result<()> {
+-        let mut zero = KVec::with_capacity(DELETE_SIZE, GFP_KERNEL)?;
+-        zero.resize(DELETE_SIZE, 0, GFP_KERNEL)?;
+-        self.file
+-            .write_block_exact(self.base + Self::slot_offset(slot), &zero)
+-    }
+-
+-    fn delete_slot(&self, slot: usize) -> Result<()> {
+-        self.write_zero_block(slot)?;
+-        self.file.sync()
++    /// Clears the header of a slot, which removes its record.
++    fn clear(&mut self, slot: usize, buffers: &mut Buffers) -> Result<()> {
++        // Gone for macOS is also what it would wipe.
++        let key = self.slots[slot].key;
++        let Buffers { zero, back } = buffers;
++        self.put(slot, zero, back, |back| parse(back).is_none_or(|slot| slot.key != key))?;
++        self.slots[slot] = Slot::FREE;
++        Ok(())
+     }
+ 
+-    /// Zeroes and syncs every `PendingDelete` slot, always rewriting the zero
+-    /// header block before `sync()` so a failed buffered writeback is retried
+-    /// cleanly.
+-    fn flush_pending_deletes(&mut self) -> Result<()> {
+-        let mut first_err: Option<Error> = None;
+-        for idx in 0..self.slots.len() {
+-            if self.slots[idx].state != SlotState::PendingDelete {
+-                continue;
+-            }
+-            match self.delete_slot(idx) {
+-                Ok(()) => self.slots[idx] = Slot::FREE,
+-                Err(e) => {
+-                    if first_err.is_none() {
+-                        first_err = Some(e);
+-                    }
+-                }
++    /// Writes the start of a slot, flushes it and reads it back from the disk (Wallace).
++    ///
++    /// macOS shares this store, wipes a damaged record when it opens it and panics on one it meets
++    /// later. So the first write that does not go cleanly is the last one of this boot, and what
++    /// the enclave hears is what the disk holds, not which step failed: `took_effect` judges the
++    /// blocks as read back. `Ok` means macOS would find the change, `Err` that it would not. When
++    /// the disk does not tell, [`Store::unknown`] is set.
++    fn put(
++        &mut self,
++        slot: usize,
++        data: &KVec<u8>,
++        back: &mut KVec<u8>,
++        mut took_effect: impl FnMut(&[u8]) -> bool,
++    ) -> Result<()> {
++        let at = self.base + Self::slot_offset(slot);
++
++        let written = self.file.write_block_exact(at, data);
++        let flushed = insist(|| self.file.sync());
++        let read = insist(|| self.file.read_block_exact(at, back));
++        if written.is_ok() && flushed.is_ok() && read.is_ok() && back[..data.len()] == data[..] {
++            return Ok(());
++        }
++
++        self.writes_enabled = false;
++        let changed = match (flushed, read) {
++            (Ok(()), Ok(())) => Some(took_effect(back)),
++            // Not durable, but nothing that could count is there either.
++            (Err(_), Ok(())) if !took_effect(back) => Some(false),
++            // Also when the disk took it without an error and cannot read it back: macOS may find
++            // the new record there, or a damaged one, and then the old.
++            _ => None,
++        };
++        pr_err!(
++            "xART: slot {} (partition offset {:#x}): write {:?}, flush {:?}, read back {:?}; the change {}. No more writes this boot\n",
++            slot,
++            at,
++            written,
++            flushed,
++            read,
++            match changed {
++                Some(true) => "took effect",
++                Some(false) => "did not take effect",
++                None => "may or may not be there after a restart",
+             }
+-        }
+-        match first_err {
+-            Some(e) => Err(e),
+-            None => Ok(()),
++        );
++        self.unknown = changed.is_none();
++        if changed == Some(true) {
++            Ok(())
++        } else {
++            Err(EIO)
+         }
+     }
+ 
+@@ -473,16 +470,14 @@ impl<I: XartIo> Store<I> {
+             }
+         }
+ 
+-        // Flush any slots left pending deletion by an earlier I/O error before
+-        // allocating a fresh slot and writing a new record.
+-        self.flush_pending_deletes()?;
+-
+         let old = self.find(key);
++        let old_revision = old.map_or(0, |idx| self.slots[idx].revision);
+         // A new key skips the first free slot; a replacement reuses it.
+         let fresh = self.find_free(usize::from(old.is_none())).ok_or(ENOSPC)?;
+         let revision = self.revision.checked_add(1).ok_or(EINVAL)?;
+         let crc = crc32_ieee(value);
+ 
++        let mut buffers = Buffers::new()?;
+         let mut raw = KVec::with_capacity(SLOT_SIZE, GFP_KERNEL)?;
+         raw.resize(SLOT_SIZE, 0, GFP_KERNEL)?;
+         raw[KEY_KIND] = key.kind;
+@@ -493,34 +488,40 @@ impl<I: XartIo> Store<I> {
+         raw[PAYLOAD..PAYLOAD + value.len()].copy_from_slice(value);
+ 
+         // The new record becomes authoritative only after its complete slot is
+-        // durable. If writing or syncing `fresh` fails, keep `old` live and
+-        // track `fresh` as `PendingDelete` (advancing `self.revision`) so a
+-        // partial or unacknowledged write on the block device is never reused
+-        // or left stale before being explicitly zeroed and synced.
+-        self.revision = revision;
+-        if let Err(e) = self
+-            .file
+-            .write_block_exact(self.base + Self::slot_offset(fresh), &raw)
+-            .and_then(|()| self.file.sync())
+-        {
+-            self.slots[fresh].mark_pending_delete();
+-            return Err(e);
+-        }
+-
+-        self.slots[fresh] = Slot {
+-            state: SlotState::Live,
++        // durable.  The old record is then removed and flushed separately.
++        let mut new = Slot {
++            used: true,
+             key: *key,
+             len: value.len() as u32,
+             crc,
+             revision,
+         };
+-        if let Some(old) = old {
+-            self.slots[old].mark_pending_delete();
++        // Only the payload has a CRC, so a block that did not keep the header can still hold a
++        // record macOS takes. It is the new one if it beats the old by macOS's rule.
++        self.put(fresh, &raw, &mut buffers.back, |back| match parse(back) {
++            Some(slot) if slot.key == new.key && slot.crc == new.crc && slot.revision > old_revision => {
++                new = slot;
++                true
++            }
++            _ => false,
++        })?;
++        self.slots[fresh] = new;
++        self.revision = new.revision.max(self.revision);
++        self.valid_records += usize::from(old.is_none());
++
++        // After a write that did not go cleanly the old copy stays: both systems take the newer.
++        let mut cleared = Ok(());
++        if let Some(old) = old.filter(|_| self.writes_enabled) {
++            cleared = self.clear(old, &mut buffers);
++            // The new record counts either way, but macOS reports this error, so the enclave
++            // is used to hearing it.
++            self.unknown = false;
++        }
++        // Not between the two: the shorter both copies exist, the better.
++        if let Some(guard) = self.guard.as_mut() {
++            guard.note_written(key);
+         }
+-        self.valid_records = self.live_count();
+-
+-        self.flush_pending_deletes()?;
+-        Ok(())
++        cleared
+     }
+ 
+     /// Saves the current value of `key` before the guard lets the enclave
+@@ -533,6 +534,9 @@ impl<I: XartIo> Store<I> {
+         };
+         match saved {
+             Ok(()) => {
++                if let Some(guard) = self.guard.as_mut() {
++                    guard.note_saved(key);
++                }
+                 pr_notice_ratelimited!(
+                     "xART guard: allowed one rewrite of kind-{} record {} {}; its previous value is in {}\n",
+                     key.kind,
+@@ -556,9 +560,6 @@ impl<I: XartIo> Store<I> {
+             return Err(EINVAL);
+         }
+         let Some(idx) = self.find(key) else {
+-            if self.writes_enabled {
+-                self.flush_pending_deletes()?;
+-            }
+             return Ok(false);
+         };
+         if !self.writes_enabled {
+@@ -567,18 +568,8 @@ impl<I: XartIo> Store<I> {
+         if let Some(guard) = self.guard.as_mut() {
+             guard.check(key, false)?;
+         }
+-
+-        // Flush any older `PendingDelete` copies before removing the live slot
+-        // so a crash or error cannot leave an older revision behind as the sole
+-        // surviving copy and resurrect the deleted key on the next boot.
+-        self.flush_pending_deletes()?;
+-
+-        // Keep `idx` in `PendingDelete` until both the zero block write and the
+-        // follow-up `sync()` succeed so a failed buffered writeback never frees
+-        // the slot early or lets a retry return `Ok(false)` unsynced.
+-        self.slots[idx].mark_pending_delete();
+-        self.valid_records = self.live_count();
+-        self.flush_pending_deletes()?;
++        self.clear(idx, &mut Buffers::new()?)?;
++        self.valid_records -= 1;
+         Ok(true)
+     }
+ 
+@@ -589,10 +580,17 @@ impl<I: XartIo> Store<I> {
+         self.writes_enabled
+     }
+ 
++    /// Whether a write ended so that neither "done" nor "failed" would be true. The caller then
++    /// answers nothing at all: an enclave must cope with a machine that dies in the middle of a
++    /// write, and this is the same to it.
++    pub(crate) fn unknown(&self) -> bool {
++        self.unknown
++    }
++
+     /// Every live record's key, for the guard's view of what predates it.
+     pub(crate) fn live_keys(&self) -> Result<KVec<Key>> {
+         let mut keys = KVec::new();
+-        for slot in self.slots.iter().filter(|slot| slot.is_live()) {
++        for slot in self.slots.iter().filter(|slot| slot.used) {
+             keys.push(slot.key, GFP_KERNEL)?;
+         }
+         Ok(keys)
+@@ -605,6 +603,21 @@ impl<I: XartIo> Store<I> {
+         let mut guard = crate::xart_guard::Guard::open(level, keys);
+         let prior = self.delivered_reads.take();
+         guard.note_reads(prior.as_slice());
++        crate::wallace::Ledger::begin().inspect_err(|e| {
++            pr_err!(
++                "Wallace: the ledger of what was rewritten is missing or damaged ({:?}); nothing is written without it. See /var/lib/aurora-sep-wallace-ledger.bin\n",
++                e
++            )
++        })?;
++        // Now, while the root file system is certainly writable; the enclave may write the
++        // roots for the first time at shutdown.
++        for key in [Key::root(1), Key::root(2)] {
++            if !guard.root_saved(key.kind) {
++                let value = self.read_record(&key)?.ok_or(ENODATA)?;
++                crate::xart_guard::save_previous(&key, &value)?;
++                guard.note_saved(&key);
++            }
++        }
+         self.guard = Some(guard);
+         Ok(())
+     }
+@@ -632,14 +645,13 @@ impl<I: XartIo> Store<I> {
+         self.base
+     }
+ 
+-    pub(crate) fn summary(&self) -> (usize, usize, u64, usize, usize, usize, bool) {
++    pub(crate) fn summary(&self) -> (usize, usize, u64, usize, usize, bool) {
+         (
+             self.slots.len(),
+             self.valid_records,
+             self.revision,
+             self.malformed_records,
+             self.duplicate_records,
+-            self.repaired_records,
+             self.writes_enabled,
+         )
+     }
+@@ -666,435 +678,3 @@ pub(crate) const fn crc32_ieee(data: &[u8]) -> u32 {
+ }
+ 
+ static_assert!(crc32_ieee(b"123456789") == 0xcbf4_3926);
+-
+-#[cfg(CONFIG_APPLE_SEP_KUNIT_TEST)]
+-#[::kernel::macros::kunit_tests(apple_sep_xart_store)]
+-mod tests {
+-    use super::*;
+-    use kernel::sync::{Arc, Mutex};
+-
+-    struct MemState {
+-        durable: KVec<Option<KVec<u8>>>,
+-        staged: KVec<Option<KVec<u8>>>,
+-        write_calls: usize,
+-        sync_calls: usize,
+-        fail_write_at: Option<usize>,
+-        fail_sync_at: Option<usize>,
+-        persist_on_sync_fail: bool,
+-    }
+-
+-    #[derive(Clone)]
+-    struct MemoryBlock {
+-        inner: Arc<Mutex<MemState>>,
+-    }
+-
+-    impl MemoryBlock {
+-        fn new() -> Result<Self> {
+-            let num_slots = (STORE_SIZE / SLOT_SIZE as u64) as usize + 1;
+-            let mut durable = KVec::with_capacity(num_slots, GFP_KERNEL)?;
+-            let mut staged = KVec::with_capacity(num_slots, GFP_KERNEL)?;
+-            for _ in 0..num_slots {
+-                durable.push(None, GFP_KERNEL)?;
+-                staged.push(None, GFP_KERNEL)?;
+-            }
+-            let inner = Arc::pin_init(
+-                kernel::new_mutex!(MemState {
+-                    durable,
+-                    staged,
+-                    write_calls: 0,
+-                    sync_calls: 0,
+-                    fail_write_at: None,
+-                    fail_sync_at: None,
+-                    persist_on_sync_fail: false,
+-                }),
+-                GFP_KERNEL,
+-            )?;
+-            Ok(Self { inner })
+-        }
+-
+-        fn seed_record(&self, slot: usize, key: Key, value: &[u8], revision: u64) -> Result<()> {
+-            let mut raw = KVec::with_capacity(SLOT_SIZE, GFP_KERNEL)?;
+-            raw.resize(SLOT_SIZE, 0, GFP_KERNEL)?;
+-            let crc = crc32_ieee(value);
+-            raw[KEY_KIND] = key.kind;
+-            raw[KEY_UUID..KEY_UUID + 16].copy_from_slice(&key.uuid);
+-            raw[LENGTH..LENGTH + 4].copy_from_slice(&(value.len() as u32).to_le_bytes());
+-            raw[CRC..CRC + 4].copy_from_slice(&crc.to_le_bytes());
+-            raw[REVISION..REVISION + 8].copy_from_slice(&revision.to_le_bytes());
+-            raw[PAYLOAD..PAYLOAD + value.len()].copy_from_slice(value);
+-            let mut st = self.inner.lock();
+-            st.durable[slot] = Some(raw);
+-            st.staged[slot] = None;
+-            Ok(())
+-        }
+-
+-        fn set_fail_write_at(&self, call: Option<usize>) {
+-            let mut st = self.inner.lock();
+-            st.write_calls = 0;
+-            st.fail_write_at = call;
+-        }
+-
+-        fn set_fail_sync_at(&self, call: Option<usize>) {
+-            let mut st = self.inner.lock();
+-            st.sync_calls = 0;
+-            st.fail_sync_at = call;
+-        }
+-
+-        fn set_persist_on_sync_fail(&self, persist: bool) {
+-            let mut st = self.inner.lock();
+-            st.persist_on_sync_fail = persist;
+-        }
+-
+-        fn slot_kind(&self, slot: usize) -> u8 {
+-            let st = self.inner.lock();
+-            st.durable[slot]
+-                .as_ref()
+-                .map_or(0, |buf| buf[KEY_KIND])
+-        }
+-
+-        /// Returns a fresh backing store containing only durable writes,
+-        /// modeling a reboot that drops any unsynced page-cache pages.
+-        fn snapshot_durable(&self) -> Result<Self> {
+-            let snap = Self::new()?;
+-            let st = self.inner.lock();
+-            let mut dst = snap.inner.lock();
+-            for idx in 0..st.durable.len() {
+-                if let Some(src) = st.durable[idx].as_ref() {
+-                    let mut copy = KVec::with_capacity(src.len(), GFP_KERNEL)?;
+-                    copy.extend_from_slice(src.as_slice(), GFP_KERNEL)?;
+-                    dst.durable[idx] = Some(copy);
+-                }
+-            }
+-            drop(dst);
+-            drop(st);
+-            Ok(snap)
+-        }
+-    }
+-
+-    impl XartIo for MemoryBlock {
+-        fn size(&self) -> Result<u64> {
+-            Ok(STORE_SIZE)
+-        }
+-
+-        fn read_block_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+-            let end = offset.checked_add(buf.len() as u64).ok_or(EINVAL)?;
+-            if end > STORE_SIZE {
+-                return Err(EINVAL);
+-            }
+-            let st = self.inner.lock();
+-            let mut pos = 0usize;
+-            while pos < buf.len() {
+-                let abs = offset as usize + pos;
+-                let slot = abs / SLOT_SIZE;
+-                let off = abs % SLOT_SIZE;
+-                let chunk = (SLOT_SIZE - off).min(buf.len() - pos);
+-                let backing = st.staged[slot].as_ref().or(st.durable[slot].as_ref());
+-                match backing {
+-                    Some(data) => buf[pos..pos + chunk].copy_from_slice(&data[off..off + chunk]),
+-                    None => buf[pos..pos + chunk].fill(0),
+-                }
+-                pos += chunk;
+-            }
+-            Ok(())
+-        }
+-
+-        fn write_block_exact(&self, offset: u64, buf: &[u8]) -> Result<()> {
+-            let end = offset.checked_add(buf.len() as u64).ok_or(EINVAL)?;
+-            if end > STORE_SIZE {
+-                return Err(EINVAL);
+-            }
+-            let mut st = self.inner.lock();
+-            st.write_calls += 1;
+-            if st.fail_write_at == Some(st.write_calls) {
+-                return Err(EIO);
+-            }
+-            let mut pos = 0usize;
+-            while pos < buf.len() {
+-                let abs = offset as usize + pos;
+-                let slot = abs / SLOT_SIZE;
+-                let off = abs % SLOT_SIZE;
+-                let chunk = (SLOT_SIZE - off).min(buf.len() - pos);
+-                if st.staged[slot].is_none() {
+-                    let mut page = KVec::with_capacity(SLOT_SIZE, GFP_KERNEL)?;
+-                    if let Some(dur) = st.durable[slot].as_ref() {
+-                        page.extend_from_slice(dur.as_slice(), GFP_KERNEL)?;
+-                    } else {
+-                        page.resize(SLOT_SIZE, 0, GFP_KERNEL)?;
+-                    }
+-                    st.staged[slot] = Some(page);
+-                }
+-                if let Some(data) = st.staged[slot].as_mut() {
+-                    data[off..off + chunk].copy_from_slice(&buf[pos..pos + chunk]);
+-                }
+-                pos += chunk;
+-            }
+-            Ok(())
+-        }
+-
+-        fn sync(&self) -> Result<()> {
+-            let mut st = self.inner.lock();
+-            st.sync_calls += 1;
+-            let failed = st.fail_sync_at == Some(st.sync_calls);
+-            if failed && !st.persist_on_sync_fail {
+-                // Model Linux buffered block writeback errors, which drop
+-                // failed dirty pages and report the error once.
+-                for slot in st.staged.iter_mut() {
+-                    *slot = None;
+-                }
+-                return Err(EIO);
+-            }
+-            for idx in 0..st.staged.len() {
+-                if let Some(page) = st.staged[idx].take() {
+-                    st.durable[idx] = Some(page);
+-                }
+-            }
+-            if failed {
+-                return Err(EIO);
+-            }
+-            Ok(())
+-        }
+-    }
+-
+-    fn seeded_disk(k: Key, val: &[u8]) -> Result<MemoryBlock> {
+-        let disk = MemoryBlock::new()?;
+-        disk.seed_record(0, Key::root(1), b"root1", 1)?;
+-        disk.seed_record(1, Key::root(2), b"root2", 2)?;
+-        disk.seed_record(2, k, val, 10)?;
+-        Ok(disk)
+-    }
+-
+-    #[test]
+-    fn test_write_delete_old_error_retried_and_reopens_writable() {
+-        let key = Key::new(3, [0x11; 16]);
+-        let key2 = Key::new(3, [0x22; 16]);
+-        let disk = seeded_disk(key, b"old-value").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // Fail the 2nd write_block_exact (zeroing the superseded slot 2).
+-        disk.set_fail_write_at(Some(2));
+-        assert!(store.write(&key, b"new-value").is_err());
+-
+-        // Replacement is durable and live; old slot 2 is PendingDelete, not Free.
+-        assert_eq!(store.read(&key).unwrap().unwrap().as_slice(), b"new-value");
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_eq!(store.summary().1, 3);
+-        assert_eq!(store.summary().2, 11);
+-        assert_ne!(disk.slot_kind(2), 0);
+-
+-        // Reopening writable right now fails closed due to the duplicate on disk.
+-        assert!(Store::open_file(disk.snapshot_durable().unwrap(), true, 0).is_err());
+-
+-        // Once storage recovers, the next write flushes PendingDelete slot 2.
+-        disk.set_fail_write_at(None);
+-        assert!(store.write(&key2, b"second-key").is_ok());
+-        assert_eq!(store.slots[2].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(2), 0);
+-
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        let (_, valid, rev, malformed, dups, _, writable) = reopened.summary();
+-        assert!(writable);
+-        assert_eq!(valid, 4);
+-        assert_eq!(rev, 12);
+-        assert_eq!(malformed, 0);
+-        assert_eq!(dups, 0);
+-        assert_eq!(reopened.read(&key).unwrap().unwrap().as_slice(), b"new-value");
+-        assert_eq!(reopened.read(&key2).unwrap().unwrap().as_slice(), b"second-key");
+-    }
+-
+-    #[test]
+-    fn test_write_sync_error_drops_dirty_pages_and_preserves_old_key() {
+-        let key = Key::new(3, [0x33; 16]);
+-        let key2 = Key::new(3, [0x34; 16]);
+-        let disk = seeded_disk(key, b"v1").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // Fail the 1st sync() after writing fresh slot 3; buffered writeback
+-        // drops the unsynced dirty pages for slot 3.
+-        disk.set_fail_sync_at(Some(1));
+-        assert!(store.write(&key, b"v2").is_err());
+-
+-        // Old slot 2 stays Live and readable; slot 3 is PendingDelete (not Free)
+-        // and revision advanced so no future write collides with rev 11.
+-        assert_eq!(store.slots[2].state, SlotState::Live);
+-        assert_eq!(store.slots[3].state, SlotState::PendingDelete);
+-        assert_eq!(store.summary().1, 3);
+-        assert_eq!(store.summary().2, 11);
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_eq!(disk.slot_kind(3), 0);
+-        assert_eq!(store.read(&key).unwrap().unwrap().as_slice(), b"v1");
+-
+-        // Writing an unrelated key zeroes PendingDelete slot 3 and must NOT
+-        // zero old slot 2, preserving `key = v1` across reboot.
+-        disk.set_fail_sync_at(None);
+-        assert!(store.write(&key2, b"other").is_ok());
+-        assert_eq!(store.slots[2].state, SlotState::Live);
+-        assert_eq!(store.slots[3].state, SlotState::Free);
+-        assert_ne!(disk.slot_kind(2), 0);
+-
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        let (_, valid, rev, malformed, dups, _, writable) = reopened.summary();
+-        assert!(writable);
+-        assert_eq!(valid, 4);
+-        assert_eq!(rev, 12);
+-        assert_eq!(malformed, 0);
+-        assert_eq!(dups, 0);
+-        assert_eq!(reopened.read(&key).unwrap().unwrap().as_slice(), b"v1");
+-        assert_eq!(reopened.read(&key2).unwrap().unwrap().as_slice(), b"other");
+-
+-        // Replacing `key` afterward commits v3 cleanly.
+-        assert!(store.write(&key, b"v3").is_ok());
+-        let reopened2 = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened2.writes_enabled());
+-        assert_eq!(reopened2.summary().4, 0);
+-        assert_eq!(reopened2.read(&key).unwrap().unwrap().as_slice(), b"v3");
+-    }
+-
+-    #[test]
+-    fn test_write_sync_error_after_persist_cleans_unacked_slot() {
+-        let key = Key::new(3, [0x35; 16]);
+-        let key2 = Key::new(3, [0x36; 16]);
+-        let disk = seeded_disk(key, b"v1").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // Model a cache-flush error where slot 3 actually reached disk before
+-        // sync() returned EIO.
+-        disk.set_persist_on_sync_fail(true);
+-        disk.set_fail_sync_at(Some(1));
+-        assert!(store.write(&key, b"v2").is_err());
+-
+-        assert_eq!(store.slots[2].state, SlotState::Live);
+-        assert_eq!(store.slots[3].state, SlotState::PendingDelete);
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_ne!(disk.slot_kind(3), 0);
+-        assert_eq!(store.read(&key).unwrap().unwrap().as_slice(), b"v1");
+-
+-        // Next write clears the unacknowledged slot 3 before writing key2.
+-        disk.set_persist_on_sync_fail(false);
+-        disk.set_fail_sync_at(None);
+-        assert!(store.write(&key2, b"other").is_ok());
+-        assert_eq!(store.slots[3].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(3), 0);
+-
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened.writes_enabled());
+-        assert_eq!(reopened.summary().4, 0);
+-        assert_eq!(reopened.read(&key).unwrap().unwrap().as_slice(), b"v1");
+-        assert_eq!(reopened.read(&key2).unwrap().unwrap().as_slice(), b"other");
+-    }
+-
+-    #[test]
+-    fn test_delete_old_sync_error_rewrites_zero_block_on_retry() {
+-        let key = Key::new(3, [0x44; 16]);
+-        let key2 = Key::new(3, [0x55; 16]);
+-        let disk = seeded_disk(key, b"v1").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // 1st sync (fresh v2) succeeds; 2nd sync (delete_slot(old)) fails and
+-        // drops the dirty zero block so slot 2 still holds v1 on disk.
+-        disk.set_fail_sync_at(Some(2));
+-        assert!(store.write(&key, b"v2").is_err());
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_eq!(store.read(&key).unwrap().unwrap().as_slice(), b"v2");
+-
+-        // Recovery rewrites the zero block to slot 2 and syncs it cleanly.
+-        disk.set_fail_sync_at(None);
+-        assert!(store.write(&key2, b"extra").is_ok());
+-        assert_eq!(store.slots[2].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(2), 0);
+-
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened.writes_enabled());
+-        assert_eq!(reopened.summary().4, 0);
+-        assert_eq!(reopened.read(&key).unwrap().unwrap().as_slice(), b"v2");
+-        assert_eq!(reopened.read(&key2).unwrap().unwrap().as_slice(), b"extra");
+-    }
+-
+-    #[test]
+-    fn test_delete_flushes_pending_old_before_zeroing_live() {
+-        let key = Key::new(3, [0x61; 16]);
+-        let disk = seeded_disk(key, b"v1").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // Leave slot 2 (v1) PendingDelete on disk while slot 3 (v2) is Live.
+-        disk.set_fail_sync_at(Some(2));
+-        assert!(store.write(&key, b"v2").is_err());
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_eq!(store.slots[3].state, SlotState::Live);
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_ne!(disk.slot_kind(3), 0);
+-
+-        // If flushing PendingDelete slot 2 fails, delete() must fail before
+-        // touching Live slot 3 so stale v1 can never become the sole survivor.
+-        disk.set_fail_sync_at(None);
+-        disk.set_fail_write_at(Some(1));
+-        assert!(store.delete(&key).is_err());
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_eq!(store.slots[3].state, SlotState::Live);
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_ne!(disk.slot_kind(3), 0);
+-
+-        // If clearing slot 2 succeeds (1st sync) and clearing slot 3 fails
+-        // (2nd sync), slot 2 is already durably zeroed and cannot resurrect v1.
+-        disk.set_fail_write_at(None);
+-        disk.set_fail_sync_at(Some(2));
+-        assert!(store.delete(&key).is_err());
+-        assert_eq!(store.slots[2].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(2), 0);
+-        assert_eq!(store.slots[3].state, SlotState::PendingDelete);
+-
+-        // Retrying delete() finishes clearing slot 3 via the None branch.
+-        disk.set_fail_sync_at(None);
+-        assert_eq!(store.delete(&key).unwrap(), false);
+-        assert_eq!(store.slots[3].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(3), 0);
+-
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened.writes_enabled());
+-        assert_eq!(reopened.summary().4, 0);
+-        assert!(reopened.read(&key).unwrap().is_none());
+-    }
+-
+-    #[test]
+-    fn test_delete_sync_error_keeps_pending_and_retries_on_none_branch() {
+-        let key = Key::new(3, [0x66; 16]);
+-        let disk = seeded_disk(key, b"to-delete").unwrap();
+-        let mut store = Store::open_file(disk.clone(), true, 0).unwrap();
+-
+-        // Zero block write succeeds; follow-up sync() fails and drops the dirty
+-        // zero block so slot 2 still holds the record on disk.
+-        disk.set_fail_sync_at(Some(1));
+-        assert!(store.delete(&key).is_err());
+-
+-        // Slot 2 must stay PendingDelete (not reusable by find_free).
+-        assert_ne!(disk.slot_kind(2), 0);
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_ne!(store.find_free(0), Some(2));
+-        assert_eq!(store.summary().1, 2);
+-        assert!(store.read(&key).unwrap().is_none());
+-
+-        // Retrying delete() while sync() still fails must return Err, not Ok(false).
+-        disk.set_fail_sync_at(Some(1));
+-        assert!(store.delete(&key).is_err());
+-        assert_eq!(store.slots[2].state, SlotState::PendingDelete);
+-        assert_ne!(disk.slot_kind(2), 0);
+-
+-        // Once storage recovers, retrying delete() rewrites the zero block and
+-        // syncs slot 2 before returning Ok(false).
+-        disk.set_fail_sync_at(None);
+-        assert_eq!(store.delete(&key).unwrap(), false);
+-        assert_eq!(store.slots[2].state, SlotState::Free);
+-        assert_eq!(disk.slot_kind(2), 0);
+-
+-        let reopened_deleted = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened_deleted.writes_enabled());
+-        assert_eq!(reopened_deleted.summary().4, 0);
+-        assert!(reopened_deleted.read(&key).unwrap().is_none());
+-
+-        assert!(store.write(&key, b"recreated").is_ok());
+-        let reopened = Store::open_file(disk.snapshot_durable().unwrap(), true, 0).unwrap();
+-        assert!(reopened.writes_enabled());
+-        assert_eq!(reopened.summary().4, 0);
+-        assert_eq!(reopened.read(&key).unwrap().unwrap().as_slice(), b"recreated");
+-    }
+-}
+

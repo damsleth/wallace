@@ -1,0 +1,34 @@
+From 9ca69b4d39d8b75d3b01db43d363f41838500810 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 23:37:23 +0100
+Subject: [PATCH 39/54] media: apple: avd: no recovery reset on T6040 (Wallace)
+
+After a decoder fault the driver parks the decoder and pulses the AVD_SYS
+reset. On the J616C (T6041) the machine hangs right after that reset, so
+that variant stays parked. T6040 has the same PMGR block, and AVD_SYS is an
+axi2af domain on it: macOS closes the bridge across this reset and the PMGR
+driver does not. Stay parked on T6040 too until a reset that runs the bridge
+sequence has passed on the machine. Players fall back to software decode.
+
+Port of f40d4a6e3310 from the Wallace 7.3 daily line.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 443f2f91e738482e799e58d9522f2708e7ca3610)
+---
+ drivers/media/platform/apple/avd/avd-drv.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/apple/avd/avd-drv.c b/drivers/media/platform/apple/avd/avd-drv.c
+index 3fe99a0d0f00..da242812641a 100644
+--- a/drivers/media/platform/apple/avd/avd-drv.c
++++ b/drivers/media/platform/apple/avd/avd-drv.c
+@@ -778,7 +778,7 @@ static const struct avd_variant avd_t6040_variant = {
+ 	.submit_offset = 0x40,
+ 	.submit_queue_max_offset = 0x44,
+ 	.submit_queue_status_offset = 0x7c,
+-	.quirks = AVD_QUIRK_HEVC_V5_HEADER,
++	.quirks = AVD_QUIRK_HEVC_V5_HEADER | AVD_QUIRK_NO_RECOVERY_RESET,
+ };
+ 
+ static const struct avd_variant avd_t6041_variant = {
+

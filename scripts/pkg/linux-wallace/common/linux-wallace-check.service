@@ -1,0 +1,13 @@
+[Unit]
+Description=Check that the kernel modules on this root belong to the running kernel
+Documentation=file:///usr/lib/linux-wallace/check
+# After local-fs: /usr is the root's. Nothing waits for this unit.
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/linux-wallace/check
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+# Codex CLI, OpenAI's own build. "wallace extras" builds this package on the owner's Mac and gives the version.
+pkgname=openai-codex
+pkgver=${WALLACE_PKGVER:?set by wallace extras}
+pkgrel=1
+pkgdesc="OpenAI's coding agent for the terminal"
+arch=(aarch64)
+url="https://github.com/openai/codex"
+license=(Apache-2.0)
+depends=(ca-certificates)
+makedepends=(cosign)
+options=(!strip !debug)
+_f=codex-package-aarch64-unknown-linux-musl.tar.gz
+source=("$url/releases/download/rust-v$pkgver/$_f"{,.sigstore})
+noextract=("$_f")
+sha256sums=(SKIP SKIP)
+
+# OpenAI signs without a lasting key: Sigstore vouches that the release workflow of openai/codex made this very file for
+# this version. Their install.sh compares only a checksum that it fetches from the same place as the file.
+verify() {
+    cosign verify-blob --bundle "$_f.sigstore" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        --certificate-identity "$url/.github/workflows/rust-release.yml@refs/tags/rust-v$pkgver" "$_f"
+}
+
+package() {
+    mkdir -p "$pkgdir"/{opt/codex,usr/bin}
+    bsdtar -xf "$_f" --no-same-owner -C "$pkgdir/opt/codex"
+    ln -s /opt/codex/bin/codex "$pkgdir/usr/bin/codex"
+}

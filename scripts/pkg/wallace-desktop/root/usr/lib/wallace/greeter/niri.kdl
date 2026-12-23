@@ -1,0 +1,36 @@
+// The login screen's compositor (wallace-greeter). Not a user session: one window, no programs to start.
+// No xkb section, as in /etc/niri/config.kdl: the keyboard is the system setting.
+input {
+    touchpad {
+        tap
+        natural-scroll
+    }
+    // logind handles the key here: a clean power-off.
+    disable-power-key-handling
+}
+output "eDP-1" {
+    mode "3024x1890"
+    scale 2
+    focus-at-startup
+}
+prefer-no-csd
+hotkey-overlay { skip-at-startup; }
+cursor { xcursor-theme "Adwaita"; hide-when-typing; }
+layout { background-color "@bg@"; gaps 0; focus-ring { off; }; border { off; }; }
+overview { backdrop-color "@bg@"; }
+gestures { hot-corners { off; }; }
+animations { off; }
+window-rule { open-fullscreen true; }
+spawn-at-startup "/usr/lib/wallace/wallace-greeter" "--inside"
+spawn-at-startup "swayidle" "-w" "timeout" "600" "niri msg action power-off-monitors"
+binds {
+    // A console login: Ctrl+Cmd+F2, with or without fn, or Ctrl+Option+fn+F2.
+    Ctrl+Super+F2 { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+Super+F3 { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+    Ctrl+Super+XF86MonBrightnessUp { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+Super+XF86LaunchA { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+    Ctrl+ISO_Level3_Shift+F2 { spawn "/usr/lib/wallace/wallace-vt" "2"; }
+    Ctrl+ISO_Level3_Shift+F3 { spawn "/usr/lib/wallace/wallace-vt" "3"; }
+    XF86MonBrightnessUp { spawn "wallace-keys" "bright" "up"; }
+    XF86MonBrightnessDown { spawn "wallace-keys" "bright" "down"; }
+}

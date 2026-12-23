@@ -1,0 +1,163 @@
+From 0f0521b2ba909e0bd3dcd920a3e37a8f0ef811da Mon Sep 17 00:00:00 2001
+From: shaxhub <69091780+shaxhub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 06:24:57 +0200
+Subject: [PATCH 48/54] drm/asahi: g16: bound compute publication within
+ compute_ooo span
+
+QueueState::compute_ooo tracks out-of-order 2-pipe compute completions in a
+64-bit bitmask covering ordinals completed[COMPUTE] + 2 ..= completed + 65
+(shift = order.sequence - completed - 2, returning EIO when shift >= 64).
+
+On GPUs with vm_compute_pipes > 1 (such as T8132 / M4), Order::ready() only
+checks published.max(completed) + 1 == sequence and can_queue_behind() only
+caps simultaneously in-flight computes. When one slow compute dispatch stays
+in flight on pipe A (pinning completed[COMPUTE]), fast barrier-free computes
+on pipe B execute, retire, recycle their slots, and can publish and retire
+ordinal completed + 66 before pipe A finishes, causing command_retired() to
+return EIO and fail-stop the GPU with no hardware or firmware fault.
+
+Cap compute publication in Order::ready() and compute horizon folding in
+publish_prefix_body() to completed[COMPUTE] + Order::COMPUTE_OOO_MAX_SPAN
+(65), holding later computes on that queue until completed[COMPUTE] advances
+while allowing other queues to keep publishing.
+
+Signed-off-by: shaxhub <69091780+shaxhub@users.noreply.github.com>
+(cherry picked from commit ee3032befef37e8b2f25692b9d59d0a3adcdb527)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/asahi/g16/command.rs          | 11 ++++-
+ drivers/gpu/drm/asahi/g16/engine.rs           | 11 ++++-
+ .../drivers/gpu/asahi-m4/test-job-failure.py  | 44 +++++++++++++++++++
+ .../drivers/gpu/asahi-m4/test-publication.py  |  1 +
+ 4 files changed, 65 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/asahi/g16/command.rs b/drivers/gpu/drm/asahi/g16/command.rs
+index 19a973bad7ab..de89c3c301d1 100644
+--- a/drivers/gpu/drm/asahi/g16/command.rs
++++ b/drivers/gpu/drm/asahi/g16/command.rs
+@@ -96,6 +96,11 @@ pub(crate) struct Order {
+ }
+ 
+ impl Order {
++    /// Maximum span `sequence - completed[COMPUTE]` allowed to be published on one logical
++    /// queue: `completed + 1`, plus the 64 out-of-order bits in `QueueState::compute_ooo`
++    /// (`completed + 2 ..= completed + 65`).
++    pub(crate) const COMPUTE_OOO_MAX_SPAN: u64 = 1 + u64::BITS as u64;
++
+     pub(crate) fn new(
+         base: [u64; 2],
+         preceding: [u16; 2],
+@@ -152,7 +157,9 @@ impl Order {
+         Ok(())
+     }
+ 
+-    /// A same-engine command cannot jump a hole in its queue's published frontier.
++    /// A same-engine command cannot jump a hole in its queue's published frontier, nor can a
++    /// compute command outrun `completed[COMPUTE]` beyond `QueueState::compute_ooo`'s 64-bit
++    /// out-of-order retirement window (`COMPUTE_OOO_MAX_SPAN`).
+     /// Cross-engine dependencies may also follow published predecessors via hardware
+     /// ring barriers (FS -> CDM and CDM -> TA) while same-VM work pipelines; cross-VM
+     /// switches, InitBM and timestamp query accesses still drain to completion.
+@@ -162,6 +169,8 @@ impl Order {
+             published[COMPUTE].max(completed[COMPUTE]),
+         ];
+         frontier[self.engine].checked_add(1) == Some(self.sequence)
++            && (self.engine != COMPUTE
++                || self.sequence.saturating_sub(completed[COMPUTE]) <= Self::COMPUTE_OOO_MAX_SPAN)
+             && self
+                 .wait_through
+                 .iter()
+diff --git a/drivers/gpu/drm/asahi/g16/engine.rs b/drivers/gpu/drm/asahi/g16/engine.rs
+index bf2d071adeb0..5ba8094c6844 100644
+--- a/drivers/gpu/drm/asahi/g16/engine.rs
++++ b/drivers/gpu/drm/asahi/g16/engine.rs
+@@ -3355,11 +3355,20 @@ impl Firmware {
+                 let used = prefix.c_head.wrapping_sub(c_read) % sizes::QUEUE_CAP;
+                 let ring_more = (sizes::QUEUE_CAP.saturating_sub(2 + sizes::COMPUTE_PIPES as u32))
+                     .saturating_sub(used) as usize;
++                let ooo_more = last_seq.map_or(usize::MAX, |seq| {
++                    let completed =
++                        job.queue.completed[super::command::COMPUTE].load(Ordering::Acquire);
++                    let remaining = completed
++                        .saturating_add(super::command::Order::COMPUTE_OOO_MAX_SPAN)
++                        .saturating_sub(seq);
++                    usize::try_from(remaining).unwrap_or(usize::MAX)
++                });
+                 let mut more_slots = free_c
+                     .min(params::compute_flights().saturating_sub(active_computes + 1))
+                     .min(sizes::COMPUTE_SLOTS.saturating_sub(1))
+                     .min(ring_more)
+-                    .min(pipe_fold_cap);
++                    .min(pipe_fold_cap)
++                    .min(ooo_more);
+                 let rt_head = job.resources.compute_scs() || c.is_rt();
+                 let head_waited_compute = job
+                     .command_order(index)
+diff --git a/tools/testing/selftests/drivers/gpu/asahi-m4/test-job-failure.py b/tools/testing/selftests/drivers/gpu/asahi-m4/test-job-failure.py
+index 8165b8bfc616..0f792400d7d4 100755
+--- a/tools/testing/selftests/drivers/gpu/asahi-m4/test-job-failure.py
++++ b/tools/testing/selftests/drivers/gpu/asahi-m4/test-job-failure.py
+@@ -614,6 +614,50 @@ def function(text, name):
+     assert_eq!(queue.compute_ooo.load(Ordering::Acquire),0);
+ }
+ #[test]
++fn compute_ooo_span_caps_publication_before_64bit_overflow_and_resumes_on_head_retire() {
++    assert_eq!(Order::COMPUTE_OOO_MAX_SPAN, 65);
++    for base in [0u64, 10_000u64] {
++        let queue=Arc::new(QueueState{
++            completed:[AtomicU64::new(0),AtomicU64::new(base)],
++            published:[AtomicU64::new(0),AtomicU64::new(base)],
++            cancelled_at:[const{AtomicU64::new(0)};2],
++            compute_ooo:AtomicU64::new(0),
++        });
++        // 66 barrier-free compute commands: seq base+1 ..= base+66.
++        let orders:Vec<Order>=(0..66u16).map(|i| {
++            Order::new([0,base],[0,i],[NONE;2],[0;2],COMPUTE).unwrap()
++        }).collect();
++        let qjob=job_with_orders(1,Arc::new(Status::new()),vec![],orders,queue.clone());
++        // Pipe A publishes seq base+1 and keeps it in flight.
++        assert_eq!(qjob.check_command_dependencies(0),Ok(()));
++        queue.published[COMPUTE].store(base+1,Ordering::Release);
++        // Pipe B publishes and retires base+2 ..= base+65 out of order (filling all 64 OOO bits).
++        for i in 1..65u32 {
++            assert_eq!(qjob.check_command_dependencies(i),Ok(()));
++            queue.published[COMPUTE].store(base+u64::from(i)+1,Ordering::Release);
++            qjob.command_retired(i).unwrap();
++        }
++        assert_eq!(queue.completed[COMPUTE].load(Ordering::Acquire),base);
++        assert_eq!(queue.compute_ooo.load(Ordering::Acquire),u64::MAX);
++        // Seq base+66 must wait (EAGAIN) rather than publishing and hitting shift >= 64 on retire.
++        assert!(!qjob.orders[65].ready([0,base],[0,base+65]));
++        assert_eq!(qjob.check_command_dependencies(65),Err(EAGAIN));
++        // Render commands on the same queue are unaffected by the compute OOO span cap.
++        let render_order=Order::new([base,0],[65,0],[NONE;2],[0;2],RENDER).unwrap();
++        assert!(render_order.ready([base,base],[base+65,base+65]));
++        // Once pipe A retires base+1, completed jumps across all 64 OOO bits to base+65.
++        qjob.command_retired(0).unwrap();
++        assert_eq!(queue.completed[COMPUTE].load(Ordering::Acquire),base+65);
++        assert_eq!(queue.compute_ooo.load(Ordering::Acquire),0);
++        // Seq base+66 is immediately ready and retires cleanly.
++        assert!(qjob.orders[65].ready([0,base+65],[0,base+65]));
++        assert_eq!(qjob.check_command_dependencies(65),Ok(()));
++        queue.published[COMPUTE].store(base+66,Ordering::Release);
++        qjob.command_retired(65).unwrap();
++        assert_eq!(queue.completed[COMPUTE].load(Ordering::Acquire),base+66);
++    }
++}
++#[test]
+ fn fw_wait_defers_until_producer_queue_publishes_and_propagates_failure() {
+     let q1=Arc::new(QueueState{completed:[const{AtomicU64::new(0)};2],published:[const{AtomicU64::new(0)};2],cancelled_at:[const{AtomicU64::new(0)};2],compute_ooo:AtomicU64::new(0)});
+     let q2=Arc::new(QueueState{completed:[const{AtomicU64::new(0)};2],published:[const{AtomicU64::new(0)};2],cancelled_at:[const{AtomicU64::new(0)};2],compute_ooo:AtomicU64::new(0)});
+diff --git a/tools/testing/selftests/drivers/gpu/asahi-m4/test-publication.py b/tools/testing/selftests/drivers/gpu/asahi-m4/test-publication.py
+index 1d0e57b25fe6..d9f6e504d212 100644
+--- a/tools/testing/selftests/drivers/gpu/asahi-m4/test-publication.py
++++ b/tools/testing/selftests/drivers/gpu/asahi-m4/test-publication.py
+@@ -165,6 +165,7 @@ def item(declaration):
+ assert 'msaa' not in publish_prefix_body_fn and 'msaa' not in can_queue_behind_fn
+ assert 'earliest_unfinished_ta_draw' not in source and 'rearm_ta_threshold' not in source
+ assert 'let pipe_fold_cap = if heavy_compute && c_waits == [None; sizes::COMPUTE_PIPES]' in publish_prefix_body_fn, 'pipe_fold_cap must only apply to heavy barrier-free compute'
++assert 'Order::COMPUTE_OOO_MAX_SPAN' in publish_prefix_body_fn and '.min(ooo_more)' in publish_prefix_body_fn, 'compute horizon folding must stay within compute_ooo span'
+ assert 'let mut compute_ts_floor = self.compute_horizon_timestamp_floor(&job.queue);' in publish_prefix_body_fn
+ assert publish_prefix_body_fn.count('if f.has_timestamps {') >= 3, 'publish_prefix_body must track intra-flight f.has_timestamps after head, base-job fold, and pending-job fold'
+ assert 'job.can_fold_horizon_cmd(end, next_seq, compute_wait_cap, compute_ts_floor)' in publish_prefix_body_fn
+

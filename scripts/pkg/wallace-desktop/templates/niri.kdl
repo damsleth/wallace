@@ -1,0 +1,12 @@
+// Wallace Linux: the theme's colours for niri, read by /etc/niri/config.kdl.
+layout {
+    background-color "@bg@"
+    focus-ring {
+        active-color "@ring@"
+        inactive-color "@ring_off@"
+    }
+}
+
+overview {
+    backdrop-color "@bg@"
+}

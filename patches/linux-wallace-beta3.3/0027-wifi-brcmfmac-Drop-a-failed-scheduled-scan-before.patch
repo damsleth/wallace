@@ -1,0 +1,44 @@
+From 9f6ee5b5507b91712ede211fec8bd6e6b9ec2b6e Mon Sep 17 00:00:00 2001
+From: Ryan Murray <ryan@aurorasilicon.org>
+Date: Tue, 22 Dec 2026 05:55:00 +1100
+Subject: [PATCH 27/54] wifi: brcmfmac: Drop a failed scheduled scan before
+ cfg80211 frees it
+
+When the follow-up scan for a scheduled scan result fails, the driver
+calls cfg80211_sched_scan_stopped(). That frees the request, but the
+driver keeps its pointer and leaves the scan running in the firmware.
+The next result then reads freed memory. On an M2 Mac mini with that
+scan forced to fail, starting again crashed in
+brcmf_pno_get_bucket_map_v3().
+
+Remove the request from the driver and the firmware first. Use the ID
+of the first stored request, as it isn't always 0.
+
+Signed-off-by: Ryan Murray <ryan@aurorasilicon.org>
+(cherry picked from commit 21b63b19be5e7867cd124af5cea5e176123ee80e)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 580da361e1ca9c7e5dad8a89f2a61bb570cf706d)
+---
+ .../net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c   | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+index f153fbd23561..700992a87a71 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -4892,7 +4892,13 @@ static s32 brcmf_notify_sched_scan_results(struct brcmf_if *ifp,
+ 		goto free_req;
+ 
+ out_err:
+-	cfg80211_sched_scan_stopped(wiphy, 0);
++	/* cfg80211 frees the request without calling back: drop ours first */
++	scoped_guard(wiphy, wiphy) {
++		u64 reqid = brcmf_pno_find_reqid_by_bucket(cfg->pno, 0);
++
++		brcmf_pno_stop_sched_scan(ifp, reqid);
++		cfg80211_sched_scan_stopped_locked(wiphy, reqid);
++	}
+ free_req:
+ 	kfree(request);
+ 	return err;
+

@@ -1,0 +1,77 @@
+#!/bin/bash
+# wallace software  more programs: Flatpak, and the live mirrors of Arch Linux ARM
+#
+#   wallace software              what is on, and which packages are not from Wallace's tested set
+#   wallace software flatpak      install Flatpak, for programs from Flathub
+#   wallace software live on      also offer all packages of Arch Linux ARM
+#   wallace software live off
+#
+# Wallace's own repositories stay first in pacman.conf, so what they have comes from them. That alone does not stop pacman from
+# taking a newer library from the live mirrors when a program there asks for it: wallace-tested-versions does. It is made with
+# each version of Wallace and conflicts with every newer version of a package in it.
+set -euo pipefail
+export LC_ALL=C
+CONF=/etc/pacman.conf SYNC=/var/lib/pacman/sync
+BEGIN='# begin: wallace software live' END='# end: wallace software live'
+say() { printf '%s\n' "$@"; }
+stop() { echo "wallace software: STOP: $*" >&2; exit 1; }
+root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+is_on() { pacman-conf --repo-list | grep -qxE 'core|extra'; }    # ours are called wallace-core and wallace-extra
+ours() { pacman-conf --repo-list | grep ^wallace; }
+known() { local r; for r in $(ours); do [ -e $SYNC/$r.db ] || return 1; done; }    # with a list of ours missing, half the system would look like a stranger
+others() { comm -23 <(pacman -Qq | sort) <(pacman -Slq $(ours) | sort) | xargs; }       # installed, but in no repository of ours
+newer() { pacman -Sl $(ours) | sed -nE 's/^[^ ]+ ([^ ]+) .*\[installed: .*/\1/p' | xargs; }    # ours, in another version
+
+state() {
+    if is_on; then say "The live mirrors of Arch Linux ARM are on."
+    else say "The live mirrors of Arch Linux ARM are off."; fi
+    known || return 0     # before the first "pacman -Sy", or after one that failed
+    local o n; o=$(others) n=$(newer)
+    [ -z "$o" ] || { say "Installed, but not from the tested set: $o"
+        /usr/lib/wallace/wallace-check-libs $o || say "What is named here does not start: Wallace has another version of that library."; }
+    [ -z "$n" ] || say "Installed in another version than the tested one: $n"
+}
+flatpak_() {
+    root pacman -Sy --needed flatpak aurora-flatpak-gl || stop "Flatpak was not installed; see above."
+    flatpak remotes --system --columns=name | grep -qx flathub || stop "Flatpak is installed, but does not know Flathub."
+    say "" "Flatpak is installed. Log out and in again: then its programs show in the menu and use this Mac's graphics." \
+        "  Find a program     flatpak search <word>, or https://flathub.org" \
+        "  Install it         flatpak install flathub <name>" \
+        "  Update them all    flatpak update      (wallace update does not)"
+}
+take_out() { root sed -i "/^$BEGIN\$/,/^$END\$/d" $CONF; }
+live_on() {
+    ! is_on || { state; return; }
+    say "About 13,000 packages, not tested with Wallace: a program may not start, or stop working after an update." \
+        "One that needs a newer version of a Wallace package is refused. One that stops \"wallace update\" has to be removed." \
+        "Install no kernel, boot or graphics packages from there." ""
+    gum confirm --default=no "Turn the live mirrors on?" || return 0
+    # The guard first: without it nothing may come from there.
+    root pacman -Sy --noconfirm --needed wallace-tested-versions || stop "nothing was turned on; see above."
+    # Not [alarm]: it has boot loaders and firmware for other boards.
+    root sed -i "\$a $BEGIN\n[core]\nInclude = /etc/pacman.d/mirrorlist\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n$END" $CONF
+    root pacman -Sy || { take_out; stop "the live mirrors do not answer. They are off."; }
+    say "" "The live mirrors are on. To install a program: sudo pacman -S <name>. To turn them off: wallace software live off"
+}
+live_off() {
+    is_on || { state; return; }
+    local o n
+    known && [ -e $SYNC/core.db ] && [ -e $SYNC/extra.db ] || root pacman -Sy || stop "cannot say what is from there while the mirrors do not answer. They are still on."
+    o=$(comm -12 <(others | tr ' ' '\n') <(pacman -Slq core extra | sort -u) | xargs) n=$(newer)
+    take_out; ! is_on || stop "$CONF has [core] or [extra] in another place too. Take them out there."
+    root rm -f $SYNC/{core,extra}.{db,files}
+    ! pacman -Q wallace-tested-versions > /dev/null 2>&1 || root pacman -R --noconfirm wallace-tested-versions > /dev/null
+    say "The live mirrors are off."
+    [ -z "$o" ] || say "" "Still installed from them, and no longer updated: $o" \
+        "They can stop an update of Wallace. To remove them: sudo pacman -Rs $o"
+    [ -z "$n" ] || say "" "Newer than the tested version: $n" "To get the tested one back: sudo pacman -S $n"
+}
+
+[ -e /etc/pacman.d/wallace-mirrorlist ] || stop "this system has no tested set: all its packages come from the live mirrors."
+case "$*" in
+    '') state ;;
+    flatpak) flatpak_ ;;
+    'live on') live_on ;;
+    'live off') live_off ;;
+    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

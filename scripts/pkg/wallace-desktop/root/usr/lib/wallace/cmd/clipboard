@@ -1,0 +1,11 @@
+#!/bin/sh
+# wallace clipboard what was copied before: pick one to paste it again. "clear" forgets all of it
+# wallace-session keeps the list with cliphist, in memory. What a password manager marks as secret stays out.
+set -u
+export CLIPHIST_DB_PATH="$XDG_RUNTIME_DIR/cliphist/db"
+case ${1:-} in
+    '') s=$(cliphist list | fuzzel --dmenu --only-match --with-nth 2 --width 70 --prompt "" --placeholder "Clipboard") || exit 0
+        printf '%s\n' "$s" | cliphist decode | wl-copy ;;
+    clear) cliphist wipe && notify-send -u low "Clipboard history cleared" ;;
+    *) sed -n '2s/^# //p' "$0" >&2; exit 2 ;;
+esac

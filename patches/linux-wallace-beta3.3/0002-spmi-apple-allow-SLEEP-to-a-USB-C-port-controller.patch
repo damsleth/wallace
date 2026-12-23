@@ -1,0 +1,73 @@
+From f3f0818f5c7a6e6f729a37919fb1d655c339366f Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 14:51:29 +0100
+Subject: [PATCH 02/54] spmi: apple: allow SLEEP to a USB-C port controller
+
+Since a04ca4cca2b2 the controller refuses every bare command but WAKEUP.
+The SN201202x driver sends SLEEP to its port controller at suspend and
+fails the suspend when it is refused, so a Mac with the right USB-C port
+bound never sleeps:
+
+  spmi spmi-1: refusing SPMI command 0x11 to SID 12 (WAKEUP only)
+  sn201202x 1-0c: PM: failed to suspend async: error -95
+
+Allow SLEEP to a slave the device tree calls a port controller. RESET and
+SHUTDOWN stay refused everywhere, and so does SLEEP to the system PMU.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit c3e95887f390e6bc1964b37ca40a78be14a384e9)
+---
+ drivers/spmi/spmi-apple-controller.c | 29 +++++++++++++++++++++-------
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/spmi/spmi-apple-controller.c b/drivers/spmi/spmi-apple-controller.c
+index 56180d90e34e..9483a7fe47e4 100644
+--- a/drivers/spmi/spmi-apple-controller.c
++++ b/drivers/spmi/spmi-apple-controller.c
+@@ -447,23 +447,38 @@ static int spmi_write_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid,
+ 	return -EINVAL;
+ }
+ 
++/* A USB-C port controller, by the device tree: nothing on it is a rail of the system PMU. */
++static bool spmi_sid_is_port_controller(struct spmi_controller *ctrl, u8 sid)
++{
++	u32 reg;
++
++	for_each_available_child_of_node_scoped(ctrl->dev.of_node, np)
++		if (!of_property_read_u32(np, "reg", &reg) && reg == sid)
++			return of_device_is_compatible(np, "apple,sn201202x");
++	return false;
++}
++
+ static int spmi_cmd(struct spmi_controller *ctrl, u8 opc, u8 sid)
+ {
+ 	/*
+-	 * Wallace: WAKEUP is the only bare command permitted. This
+-	 * controller also serves the system-PMU bus, where RESET, SLEEP or
+-	 * SHUTDOWN to any SID could switch rails off; refuse them.
++	 * Wallace: WAKEUP is the only bare command permitted to
++	 * any SID. This controller also serves the system-PMU bus, where RESET,
++	 * SLEEP or SHUTDOWN could switch rails off; refuse them. SLEEP is
++	 * allowed to a USB-C port controller, whose driver sends it at suspend.
+ 	 */
+ 	switch (opc) {
+-	case SPMI_CMD_WAKEUP:
+-		return spmi_raw_cmd_ack(ctrl, opc, sid, 0, NULL, 0);
+-	case SPMI_CMD_RESET:
+ 	case SPMI_CMD_SLEEP:
++		if (spmi_sid_is_port_controller(ctrl, sid))
++			return spmi_raw_cmd_ack(ctrl, opc, sid, 0, NULL, 0);
++		fallthrough;
++	case SPMI_CMD_RESET:
+ 	case SPMI_CMD_SHUTDOWN:
+ 		dev_warn_ratelimited(&ctrl->dev,
+-				     "refusing SPMI command 0x%02x to SID %u (WAKEUP only)\n",
++				     "refusing SPMI command 0x%02x to SID %u\n",
+ 				     opc, sid);
+ 		return -EOPNOTSUPP;
++	case SPMI_CMD_WAKEUP:
++		return spmi_raw_cmd_ack(ctrl, opc, sid, 0, NULL, 0);
+ 	}
+ 	return -EINVAL;
+ }
+

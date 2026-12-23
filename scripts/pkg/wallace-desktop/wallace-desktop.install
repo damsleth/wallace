@@ -1,0 +1,35 @@
+# From a version without themes: a session that is running has no link to the colours yet.
+pre_upgrade() {
+    [ -d /usr/share/wallace/themes ] ||
+        echo "Log out and in again after this update. Until then the launcher and the power menu (fuzzel) do not open."
+}
+
+# A new login password becomes the keyring's too. The file is shadow's, and pacman keeps changes in it.
+_keyring() {
+    grep -q pam_gnome_keyring /etc/pam.d/passwd ||
+        echo '-password  optional     pam_gnome_keyring.so use_authtok' >> /etc/pam.d/passwd
+}
+
+# Enter on the lock screen's empty field asks for the finger; a typed password goes the usual way, whatever the reader does.
+_finger() {
+    grep -q pam_fprintd /etc/pam.d/swaylock || sed -i '0,/^auth/s|^auth|\
+auth  [success=ignore default=1]  pam_exec.so quiet quiet_log expose_authtok /usr/lib/wallace/empty-password\
+-auth [success=done new_authtok_reqd=done default=die]  pam_fprintd.so max-tries=3 timeout=15\
+auth|' /etc/pam.d/swaylock
+}
+
+post_upgrade() {
+    _keyring
+    [ "$(vercmp "$2" 20261223.0700)" -ge 0 ] || _finger
+}
+
+post_install() {
+    _keyring
+    _finger
+    systemctl preset greetd.service 2>/dev/null
+    systemctl set-default graphical.target >/dev/null 2>&1
+    # Sound for every user session, started when something first plays.
+    systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null
+    systemctl --global enable wallace-powerkey.service 2>/dev/null
+    :
+}

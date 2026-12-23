@@ -6,8 +6,7 @@
 # Read-only on the repo; writes only <out-dir>. Needs network (sources, cargo crates, makedepends).
 # Fixed build tree /build/<pkg> and one fixed SOURCE_DATE_EPOCH, so two runs can be compared with cmp.
 # Next to each package it writes <pkg>.BUILDINFO, .PKGINFO, .files and .needed (every ELF's NEEDED sonames:
-# compare them with scripts/t6040-arch-root.lock, because the root runs the 2026-11-11 package set while the
-# container builds against today's ALARM).
+# compare them with the package versions of your root, because the container builds against today's ALARM).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 PKG=${1:?usage: build.sh <pkg>|repo <out-dir>}

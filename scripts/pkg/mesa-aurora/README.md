@@ -1,4 +1,4 @@
-# mesa-aurora: G16S Mesa for the Wallace Arch root (ticket 5049)
+# mesa-aurora: G16S Mesa for the Wallace Arch root
 
 Stock Mesa (ALARM `mesa 26.2.6`) has no Apple G16S (M4 / T6040) support. This builds `aurora-silicon/mesa`
 `aurora-wip` at a pinned commit as the ALARM packages `mesa` and `vulkan-asahi` (epoch 1, version

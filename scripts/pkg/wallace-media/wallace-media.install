@@ -1,0 +1,12 @@
+_units="wallace-audio-provision.service wallace-audio-guard.service wallace-camera.service aurora-speaker-upgrade.service"
+
+post_install() {
+    systemctl preset $_units 2>/dev/null
+    :
+}
+
+post_upgrade() {
+    # From a version that left the speakers off until their owner turned them on.
+    [ "$(vercmp "$2" 20261223.0700)" -ge 0 ] || systemctl preset wallace-audio-provision.service 2>/dev/null
+    :
+}

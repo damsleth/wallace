@@ -1,0 +1,11 @@
+#!/bin/sh
+# Power menu: the power key, Cmd+Shift+E and the Wallace button in the bar. Sleep is there when wallace-sleep is on.
+z=; [ ! -e /run/wallace-sleep/on ] || z=Sleep
+c=$(printf '%s\n' "Lock" $z "Log out" "Restart" "Shut down" | fuzzel --dmenu --lines 5 --width 18 --prompt "" --placeholder "Power") || exit 0
+case $c in
+    Lock) exec wallace-lock ;;
+    Sleep) exec systemctl suspend ;;
+    "Log out") exec niri msg action quit --skip-confirmation ;;
+    Restart) exec systemctl reboot ;;
+    "Shut down") exec systemctl poweroff ;;
+esac

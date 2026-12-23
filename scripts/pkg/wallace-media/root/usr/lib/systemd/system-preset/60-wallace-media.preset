@@ -1,0 +1,3 @@
+enable wallace-audio-provision.service
+enable wallace-audio-guard.service
+disable wallace-camera.service

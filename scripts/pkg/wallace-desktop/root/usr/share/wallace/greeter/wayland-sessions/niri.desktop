@@ -1,0 +1,6 @@
+# For the login screen instead of niri's own file of this name (wallace-greeter puts this folder first).
+[Desktop Entry]
+Name=Niri
+Exec=/usr/lib/wallace/wallace-niri-session
+Type=Application
+DesktopNames=niri

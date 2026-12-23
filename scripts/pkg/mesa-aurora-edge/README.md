@@ -6,8 +6,4 @@
 without rebuilding: each package's `.BUILDINFO` records the PKGBUILD's sha256.
 
 - Build (arm64 host, podman): `scripts/pkg/mesa-aurora-edge/build.sh <empty-out-dir>`; inputs and pins in the script.
-- Root: `MESA=aurora-edge scripts/t6040-build-root.sh arch` (packages from `~/code/linux-build-out/pkg/mesa-aurora-edge/`).
-- Toolchain caveat: the packages were built against LLVM 23.1.7 and run on the root lock's LLVM 23.1.4 (same soname and
-  symbol version; the root build checks `ldd`).
-- The PKGBUILD's comments were edited for this repository, so a rebuild gets other package hashes than the ones pinned in
-  `scripts/t6040-build-root.arch.guest.sh`. Update those pins with your own.
+- Toolchain caveat: ours were built against LLVM 23.1.7 and run on LLVM 23.1.4 (same soname and symbol version).

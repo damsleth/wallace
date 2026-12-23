@@ -1,0 +1,36 @@
+pkgname=wallace-keyring
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace release signing keys for pacman and wallace update"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(pacman gnupg)
+install=wallace-keyring.install
+
+package() {
+    local key=${WALLACE_TEST_KEY:-$startdir/../../../keys/wallace.gpg}
+    [[ -n ${WALLACE_TEST_KEY:-} || ! -f $startdir/wallace.gpg ]] || key=$startdir/wallace.gpg
+    local dest=$pkgdir/usr/share/pacman/keyrings fpr
+    [[ -s $key ]] || { error "Run scripts/wallace-keys.sh create to supply keys/wallace.gpg."; return 1; }
+    [[ $(od -An -tu1 -N1 "$key") -ge 128 ]] || { error "Wallace needs a binary public key, not armor."; return 1; }
+    mkdir -m700 -p "$srcdir/gnupg"
+    fpr=$(gpg --homedir "$srcdir/gnupg" --batch --with-colons --show-keys "$key" | awk -F: '
+        /^sec:|^ssb:/ { bad=1 }
+        /^pub:/ { n++ }
+        /^fpr:/ && !f { f=$10 }
+        /^sub:/ && $2 !~ /[re]/ && $12 ~ /s/ { signing=1 }
+        END { if (bad || n!=1 || !f || !signing) exit 1; print f }
+    ') || { error "Expected one public primary with a usable signing subkey."; return 1; }
+    install -Dm644 "$key" "$dest/wallace.gpg"
+    printf '%s:4:\n' "$fpr" > "$dest/wallace-trusted"
+    # Whole primary keys only. Subkey revocations travel inside wallace.gpg.
+    : > "$dest/wallace-revoked"
+    # At the first boot of an image aurora-boot's aurora-alarm-keyring.service makes pacman's key store, from the keyrings it
+    # knows by name. Ours is not one of them, and without it pacman refuses every Wallace package.
+    install -d "$pkgdir/usr/lib/systemd/system/aurora-alarm-keyring.service.d"
+    cat > "$pkgdir/usr/lib/systemd/system/aurora-alarm-keyring.service.d/wallace.conf" <<END
+[Service]
+ExecStart=/bin/sh -c 'gpg --homedir /etc/pacman.d/gnupg --no-permission-warning --batch --with-colons --list-keys $fpr 2>/dev/null | grep -q "^pub:[fu]:" || pacman-key --populate wallace'
+END
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+# wallace annotate  pick an area of the screen and draw on it; Return copies the picture, Ctrl+S saves it
+# What satty does with it: /etc/xdg/wallace/satty/config.toml, and over that ~/.config/satty/config.toml.
+a=$(slurp) || exit 0
+grim -g "$a" - | satty --filename -

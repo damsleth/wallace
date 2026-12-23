@@ -1,0 +1,4 @@
+#!/bin/sh
+# What both logins start. niri-session and systemctl write to the screen, which is black for a moment then: journalctl -t niri-session
+if systemd-cat -t niri-session true 2>/dev/null; then exec systemd-cat -t niri-session niri-session; fi
+exec niri-session   # no journal is no reason not to log in

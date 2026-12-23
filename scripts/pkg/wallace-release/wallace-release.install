@@ -1,0 +1,9 @@
+post_install() {
+    systemctl preset systemd-resolved.service systemd-timesyncd.service 2>/dev/null
+    /usr/lib/wallace/wallace-locale
+}
+
+post_upgrade() {
+    systemctl disable wallace-usb.service 2>/dev/null
+    /usr/lib/wallace/wallace-locale
+}

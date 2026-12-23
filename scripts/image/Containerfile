@@ -1,0 +1,6 @@
+# The build container of the Wallace image, and the one leak-check.py and test-image.sh use for mounts. The base and the first
+# line of packages are those of alarm-aurora's .github/workflows/images.yml at eb07a3dc.
+#   podman build -t localhost/wallace-image-builder:44 scripts/image
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf install -y python3 gnupg2 tar gzip util-linux coreutils btrfs-progs e2fsprogs dosfstools zstd systemd-udev bsdtar \
+        findutils patch binutils dtc && dnf clean all

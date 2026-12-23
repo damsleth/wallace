@@ -1,0 +1,57 @@
+#!/bin/bash
+# wallace status    what this Mac runs, and whether there is an update
+# Every other command is a program of that name in /usr/lib/wallace/cmd, from whichever package brings it. Its second
+# line is "# wallace <name> ...", which the help shows.
+set -u
+CMD=/usr/lib/wallace/cmd
+row() { printf '%-12s %s\n' "$1" "$2"; }
+root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+ver() { pacman -Q "$1" 2>/dev/null | cut -d' ' -f2; }
+image() { sed -n 's/.*wallace\.root=\([^ ]*\).*/\1/p' /proc/cmdline; }
+build() { cat /etc/wallace-root-profile 2>/dev/null || echo unknown; }
+
+status() {
+    local s d drv c gpu= out= n ask='unknown: "sudo wallace status" can tell'
+    ! systemctl is-active -q speakerguardd-v2.service 2>/dev/null || ask=on   # it runs only when they are on
+    ! root true 2>/dev/null || ask=
+    row "System" "$(. /etc/os-release; echo "$PRETTY_NAME $VERSION_ID")"
+    row "Kernel" "$(uname -r)"
+    s=$(image); [ -z "$s" ] || row "Root" "$s (built as $(build))"     # a root that is an image file: the lab only
+    [ ! -e /etc/wallace/TEST-KEY ] || row "Test image" "trusts a throwaway update key: it takes no real update"
+    for d in /sys/class/drm/renderD*; do
+        [ -e "$d" ] || continue
+        drv=$(basename "$(readlink -f "$d/device/driver")"); gpu="$gpu $drv"
+    done
+    gpu=${gpu# }; row "GPU" "${gpu:-no render node}, Mesa $(ver mesa)"
+    for c in /sys/class/drm/card*-*; do
+        [ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+        d=${c##*/}; out="$out${out:+, }${d#card*-} $(head -1 "$c/modes") ($(cat "$c/enabled"))"
+    done
+    row "Display" "${out:-none connected}"
+    row "Speakers" "${ask:-$(root wallace-audio status 2>/dev/null | sed -n '1s/^speakers *//p')}"
+    ! command -v wallace-sleep >/dev/null || row "Sleep" "$(wallace-sleep status 2>/dev/null | sed -n 's/^wallace-sleep: //p' | head -1)"
+    ! { [ -e /etc/pacman.d/wallace-mirrorlist ] && pacman-conf --repo-list | grep -qx core; } || row "Software" "live mirrors of Arch Linux ARM are ON (wallace software)"
+    n=$("$CMD/update" --check 2>&1); c=$?   # 3: a system that takes its packages from the live mirrors
+    if [ $c = 0 ]; then row "Updates" "$n"
+    elif [ $c != 3 ]; then row "Updates" "could not check: ${n#*STOP: }"
+    elif command -v checkupdates >/dev/null; then
+        n=$(timeout 60 checkupdates 2>/dev/null); case $? in
+            0) row "Updates" "$(wc -l <<< "$n") available (wallace update)" ;;
+            2) row "Updates" "none" ;;
+            *) row "Updates" "could not check (offline?)" ;;
+        esac
+    fi
+}
+
+usage() {
+    local f
+    sed -n '2s/^# //p' "$0"
+    for f in "$CMD"/*; do [ ! -x "$f" ] || sed -n '2s/^# //p' "$f"; done
+    exit 2
+}
+
+case ${1:-} in
+    status) status ;;
+    ''|*[!a-z-]*) usage ;;
+    *) [ -x "$CMD/$1" ] || usage; c=$1; shift; exec "$CMD/$c" "$@" ;;
+esac

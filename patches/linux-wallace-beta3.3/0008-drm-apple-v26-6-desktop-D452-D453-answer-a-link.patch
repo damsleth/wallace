@@ -1,0 +1,59 @@
+From 91f6e1a9afaa08929bf67d9d5bd050191ea68327 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sat, 7 Nov 2026 00:50:00 +0100
+Subject: [PATCH 08/54] drm/apple: v26.6 desktop: D452/D453 answer a link
+ status, not an IOReturn
+
+macOS does not return the IOReturn of MemDescRelay::prepare/complete to the
+firmware: the D452/D453 stubs pass it through iomfb_status_to_link(), which
+gives 0 for success and 14 for kIOReturnNotFound (an unknown id). The 25G83
+firmware maps 1..18 to its own error codes and anything else to success, so
+the raw 0xe00002f0 sent for an unknown id would have read as success. Send 14.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit cbe5283dd05763ec490cb773b343209b13857236)
+(cherry picked from commit 24f22e71249875db3e14a8aefb71c9788b0948ff)
+(cherry picked from commit 95f9caa7b2de6419df5a67bdc3ab2b8971a99b29)
+---
+ drivers/gpu/drm/apple/iomfb_v26_6_desktop.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+index 7fa59dd67b8b..44567a39217f 100644
+--- a/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
++++ b/drivers/gpu/drm/apple/iomfb_v26_6_desktop.c
+@@ -206,9 +206,12 @@ static bool trampoline_release_mem_desc_v26_6(struct apple_dcp *dcp, int tag,
+  * IOReturn. Both the 26.5 and the 26.6.2 firmware and kexts use 8/4 here (the
+  * older map_physical 24/20 layout is gone). macOS looks the id up and calls
+  * IOMemoryDescriptor::prepare/complete; allocate_buffer memory is coherent,
+- * so there is nothing to do but answer: 0 for a live id, kIOReturnNotFound
+- * otherwise, as macOS does.
++ * so there is nothing to do but answer. macOS converts the IOReturn with
++ * iomfb_status_to_link(): success is 0 and kIOReturnNotFound (an unknown id)
++ * is link status 14, which the firmware maps to its own error code. A raw
++ * IOReturn would read as success there.
+  */
++#define DCP_LINK_STATUS_NOT_FOUND 14
+ static bool trampoline_memdesc_prepare_complete_v26_6(struct apple_dcp *dcp,
+ 						      int tag, void *out,
+ 						      void *in)
+@@ -217,15 +220,15 @@ static bool trampoline_memdesc_prepare_complete_v26_6(struct apple_dcp *dcp,
+ 	u32 ret = 0;
+ 
+ 	if (id >= DCP_MAX_MAPPINGS || !test_bit(id, dcp->memdesc_map))
+-		ret = 0xe00002f0; /* kIOReturnNotFound */
++		ret = DCP_LINK_STATUS_NOT_FOUND;
+ 	trace_iomfb_callback(dcp, tag, tag == 452 ? "memdesc_prepare" :
+ 						    "memdesc_complete");
+ 	/* Logged once each: whether this firmware path runs at all is a result. */
+ 	if (tag == 452)
+-		dev_info_once(dcp->dev, "MemDescRelay prepare (D452) id %u: %#x\n",
++		dev_info_once(dcp->dev, "MemDescRelay prepare (D452) id %u: %u\n",
+ 			      id, ret);
+ 	else
+-		dev_info_once(dcp->dev, "MemDescRelay complete (D453) id %u: %#x\n",
++		dev_info_once(dcp->dev, "MemDescRelay complete (D453) id %u: %u\n",
+ 			      id, ret);
+ 	put_unaligned_le32(ret, out);
+ 
+

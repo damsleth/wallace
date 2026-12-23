@@ -1,0 +1,23 @@
+[Unit]
+Description=Wallace rescue: a new password with the recovery key, or on to the login
+# Only in the menu's rescue entry (wallace-snapshot), and not before there is an account.
+ConditionKernelCommandLine=systemd.unit=multi-user.target
+ConditionPathExists=!/var/lib/aurora/firstboot/pending
+After=local-fs.target systemd-user-sessions.service systemd-vconsole-setup.service
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/bin/kill -s RTMIN+21 1
+ExecStartPre=-/usr/bin/dmesg --console-level 1
+ExecStart=/usr/lib/wallace/wallace-rescue
+TimeoutStartSec=infinity
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+# The password is in this process: no core dump of it.
+LimitCORE=0

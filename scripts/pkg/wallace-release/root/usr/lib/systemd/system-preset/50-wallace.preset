@@ -1,0 +1,16 @@
+# What a Wallace package switches on when it is first installed; "systemctl disable" afterwards stays.
+enable systemd-resolved.service
+enable systemd-timesyncd.service
+enable NetworkManager.service
+enable bluetooth.service
+enable wallace-regdb.service
+enable wallace-zram.service
+enable greetd.service
+# Remote login is the owner's own step.
+disable sshd.service
+# Nothing here waits for the network, and it held up a boot once.
+disable NetworkManager-wait-online.service
+disable systemd-networkd.service
+disable systemd-networkd-wait-online.service
+# wallace-audio-provision.service does this, with its own checks.
+disable aurora-speaker-upgrade.service

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the mesa-aurora packages in the ALARM build container (scripts/containers/alarm-build.sh), on BUILDHOST.
+# Build the mesa-aurora packages in the ALARM build container (scripts/containers/alarm-build.sh), on AArch64 Linux.
 #   scripts/pkg/mesa-aurora/build.sh <out-dir>     # e.g. /mnt/work/pkgbuild/out1
 # The build tree is always /build/mesa inside the container and SOURCE_DATE_EPOCH is the commit time, so two
 # runs can be compared byte for byte.

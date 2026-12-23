@@ -1,0 +1,73 @@
+From 4be09c194a40ec1c713f26bf9e3d2b11cdc86db0 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 05:46:55 +0100
+Subject: [PATCH 46/54] drm/apple: T6040: no sleep with an external processor
+ that has no driver (Wallace)
+
+The external display processors keep running in a suspend-to-idle, and
+their domains stay on because dcp_platform_suspend() puts them on the
+wakeup path. A processor without a driver has nobody to do that: deferred,
+unbound by hand, or left alone with t6041_dcpext=0. Its DART is bound all
+the same, so genpd cuts DISPEXTn_FE at noirq, under a running processor,
+and the SoC resets.
+
+Refuse such a sleep before anything is frozen, for every way into it. This
+is the check for a processor with no driver of 5c630594d660 ("drm/apple:
+T6040: refuse sleep_power_off, keep dead processors powered"), which sat in
+the display-gate driver of our test kernel. It asks for the DART and not
+for the processor's own node, because the gate enables the domain and the
+DART first and the processor later, or not at all when it falls back.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/apple/apple_drv.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index c53e08181e2d..fd084159fa0d 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -4241,6 +4241,32 @@ static void apple_drm_pm_resume_work(struct work_struct *work)
+ 	}
+ }
+ 
++/*
++ * Wallace: only its driver keeps the power domain of a T6041 external display processor on in a
++ * suspend-to-idle. Without one (deferred, unbound, t6041_dcpext=0) the domain goes off with its
++ * last user, the DART, under a processor that still runs, which resets the SoC. The display gate
++ * enables the DART of each processor that the boot loader started, and the processor after it.
++ */
++static bool apple_drm_dcpext_unbound(void)
++{
++	for_each_compatible_node_scoped(np, NULL, "apple,t6041-dcpext") {
++		struct device_node *dart __free(device_node) = of_parse_phandle(np, "iommus", 0);
++		struct platform_device *pdev;
++		bool bound;
++
++		if (!of_device_is_available(dart))
++			continue;
++		pdev = of_find_device_by_node(np);
++		bound = pdev && device_is_bound(&pdev->dev);
++		platform_device_put(pdev);
++		if (bound)
++			continue;
++		pr_warn("%pOF: sleep refused: this external display processor has no driver\n", np);
++		return true;
++	}
++	return false;
++}
++
+ static int apple_drm_pm_notify(struct notifier_block *nb, unsigned long action, void *data)
+ {
+ 	struct apple_drm_private *apple;
+@@ -4251,6 +4277,9 @@ static int apple_drm_pm_notify(struct notifier_block *nb, unsigned long action,
+ 	    action == PM_RESTORE_PREPARE)
+ 		flush_workqueue(apple_drm_pm_wq);
+ 
++	if (action == PM_SUSPEND_PREPARE && apple_drm_dcpext_unbound())
++		return notifier_from_errno(-EBUSY);
++
+ 	/* The T8132 external outputs' sleep handling (a no-op without them). */
+ 	ret = t8132_ext_drm_pm_event(action);
+ 	if (action != PM_POST_SUSPEND && action != PM_POST_HIBERNATION)
+

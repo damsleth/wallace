@@ -1,4 +1,4 @@
-# Wallace (ticket 5049): Mesa with the Apple G16S (M4 / T6040) asahi drivers from aurora-silicon/mesa, for the
+# Wallace: Mesa with the Apple G16S (M4 / T6040) asahi drivers from aurora-silicon/mesa, for the
 # Arch Linux ARM root. Derived from ALARM's extra/mesa PKGBUILD (26.2.6-1), cut down to what the M4 needs:
 # Gallium asahi + llvmpipe/softpipe (GL, GLES2/3, EGL, GBM, GLX), Vulkan asahi. Same package names as stock
 # (mesa, vulkan-asahi) with a newer epoch:version, so it replaces ALARM's mesa in the root.

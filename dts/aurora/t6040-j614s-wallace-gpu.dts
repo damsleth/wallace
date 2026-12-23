@@ -4,8 +4,7 @@
  * (gpu power-domains = <&pmp_gfx>, apple,clpc = <&clpc>, from Aurora's t6040.dtsi). Needs m1n1
  * 9febe9be (the gate-2-proven T6040 GPU fill: OPPs, calibration, six reserved regions,
  * handoff-version 2) and the kernel's 26.5.2 firmware row. MCC stays disabled: it waits for the display, which stays off,
- * and the GPU driver does not use it. Everything else is as in profile 1. Attended rig step
- * (scope hazard 5).
+ * and the GPU driver does not use it. Everything else is as in profile 1.
  */
 
 #include "t6040-j614s-wallace-gpu-pmc.dts"

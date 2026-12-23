@@ -1,0 +1,3 @@
+# Wallace Linux: git asks gh for your GitHub sign-in. It answers only after you signed in (wallace setup github).
+[credential "https://github.com"]
+	helper = !/usr/bin/gh auth git-credential

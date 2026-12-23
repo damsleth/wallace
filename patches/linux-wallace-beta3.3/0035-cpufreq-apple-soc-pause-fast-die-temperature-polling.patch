@@ -1,0 +1,382 @@
+From d3d7ba9ea41bdafe8ba5ccb682912a4c2eab5a04 Mon Sep 17 00:00:00 2001
+From: AxxzyWasTaken <axxzytte@gmail.com>
+Date: Mon, 21 Dec 2026 18:53:59 +0000
+Subject: [PATCH 35/54] cpufreq: apple-soc: pause fast die-temperature polling
+ during suspend
+
+The fast die-temperature thermal limit uses a non-deferrable hrtimer
+(fd->poll) that fires every 5 ms while the cluster is thermally capped
+or when per-CPU deferrable timers are unavailable, and every 100 ms to
+1 s while waiting for PMP. apple_soc_cpufreq_suspend() never cancelled
+this hrtimer or its queued QoS work, so entering suspend-to-idle while
+warm or waiting on PMP kept waking the system up to 200 times per second
+throughout sleep and raced with DVFS suspend transitions.
+
+Add a suspended flag to struct apple_fast_die along with
+apple_fast_die_suspend() and apple_fast_die_resume(). Suspend marks the
+state suspended, cancels the non-deferrable hrtimer and any pending QoS
+work synchronously, resets fd->limit to 0 under fd->lock if
+cancel_work_sync(&fd->work) cancelled a pending update so resume or
+suspend-failure rollback always re-arms polling and resyncs fd->req on
+the next sample, and rolls back via apple_fast_die_resume() if setting
+the suspend frequency fails. Resume clears the suspended flag and
+re-arms polling once hardware DVFS state has been reconciled;
+apple_soc_cpufreq_online() also calls apple_fast_die_resume() so a
+cluster offline across cpufreq_resume() does not stay suspended when
+brought back online. Active execution paths and thermal sampling cadence
+are unchanged.
+
+Add a KUnit test verifying that suspend cancels and blocks re-arming of
+fd->poll, cancelling a pending fd->work resets fd->limit and resyncs
+fd->req on resume, online clears suspended, and a failed suspend
+restores polling.
+
+Signed-off-by: AxxzyWasTaken <axxzytte@gmail.com>
+(cherry picked from commit fe45cb36ab45095c51b3b007a9f5dba2b8f83ce7)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 8df730167f1c186473e45c846a7e2350815798b2)
+---
+ drivers/cpufreq/apple-soc-cpufreq-test.c | 119 +++++++++++++++++++++++
+ drivers/cpufreq/apple-soc-cpufreq.c      | 105 ++++++++++++++++----
+ 2 files changed, 203 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/cpufreq/apple-soc-cpufreq-test.c b/drivers/cpufreq/apple-soc-cpufreq-test.c
+index 6ba1c6a6b9fc..d0167b1ab1dc 100644
+--- a/drivers/cpufreq/apple-soc-cpufreq-test.c
++++ b/drivers/cpufreq/apple-soc-cpufreq-test.c
+@@ -1504,6 +1504,124 @@ static void cft_test_fast_die_init_invalid(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, cft_qos_max(ctx), FREQ_QOS_MAX_DEFAULT_VALUE);
+ }
+ 
++struct cft_wq_blocker {
++	struct work_struct work;
++	struct completion started;
++	struct completion release;
++};
++
++static void cft_wq_blocker_fn(struct work_struct *work)
++{
++	struct cft_wq_blocker *b = container_of(work, struct cft_wq_blocker, work);
++
++	complete(&b->started);
++	wait_for_completion(&b->release);
++}
++
++/*
++ * Suspend must cancel the non-deferrable fast-die hrtimer and keep it from
++ * re-arming during s2idle/deep sleep, reset fd->limit if a pending QoS update
++ * was cancelled so resume resyncs fd->req, roll back if suspend fails, and
++ * resume polling cleanly once the policy wakes or comes back online.
++ */
++static void cft_test_fast_die_suspend_resume(struct kunit *test)
++{
++	struct cft_ctx *ctx = cft_fast_die_setup(test, &soc_t8140_info);
++	struct device_node *np = cft_cluster_node(test, NULL, 0);
++	struct workqueue_struct *wq;
++	struct cft_wq_blocker blocker;
++	struct apple_fast_die *fd;
++
++	ctx->policy->suspend_freq = 0;
++	KUNIT_ASSERT_EQ(test, apple_fast_die_init(ctx->policy, np), 0);
++	fd = ctx->priv->fast_die;
++	KUNIT_ASSERT_NOT_NULL(test, fd);
++
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_TRUE(test, fd->polling);
++	KUNIT_EXPECT_TRUE(test, hrtimer_is_queued(&fd->poll));
++	spin_unlock_bh(&fd->lock);
++
++	/* Successful suspend cancels the timer and blocks re-arming. */
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_suspend(ctx->policy), 0);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_FALSE(test, fd->polling);
++	KUNIT_EXPECT_FALSE(test, hrtimer_is_queued(&fd->poll));
++	apple_fast_die_arm(fd);
++	KUNIT_EXPECT_FALSE(test, fd->polling);
++	KUNIT_EXPECT_FALSE(test, hrtimer_is_queued(&fd->poll));
++	spin_unlock_bh(&fd->lock);
++
++	/* Resume re-arms fast-die polling while limit < max. */
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_resume(ctx->policy), 0);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_TRUE(test, fd->polling);
++	KUNIT_EXPECT_TRUE(test, hrtimer_is_queued(&fd->poll));
++	spin_unlock_bh(&fd->lock);
++
++	/*
++	 * Cancelling a pending fd->work during suspend must reset fd->limit
++	 * to 0 so resume re-arms polling (even with per_cpu && old limit == max)
++	 * and the next sample resyncs fd->req.
++	 */
++	wq = alloc_ordered_workqueue("cft-fast-die-suspend", 0);
++	KUNIT_ASSERT_NOT_NULL(test, wq);
++	init_completion(&blocker.started);
++	init_completion(&blocker.release);
++	INIT_WORK(&blocker.work, cft_wq_blocker_fn);
++	queue_work(wq, &blocker.work);
++	wait_for_completion(&blocker.started);
++
++	KUNIT_ASSERT_GE(test, freq_qos_update_request(&fd->req, 1200000), 0);
++	KUNIT_EXPECT_EQ(test, cft_qos_max(ctx), 1200000);
++	spin_lock_bh(&fd->lock);
++	fd->per_cpu = true;
++	WRITE_ONCE(fd->limit, fd->max);
++	KUNIT_ASSERT_TRUE(test, queue_work(wq, &fd->work));
++	spin_unlock_bh(&fd->lock);
++
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_suspend(ctx->policy), 0);
++	complete(&blocker.release);
++	destroy_workqueue(wq);
++
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_EQ(test, fd->limit, 0U);
++	spin_unlock_bh(&fd->lock);
++	KUNIT_EXPECT_EQ(test, cft_qos_max(ctx), 1200000);
++
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_resume(ctx->policy), 0);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_TRUE(test, fd->polling);
++	KUNIT_EXPECT_TRUE(test, hrtimer_is_queued(&fd->poll));
++	apple_fast_die_sample(fd);
++	spin_unlock_bh(&fd->lock);
++	flush_work(&fd->work);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_EQ(test, fd->limit, fd->fallback);
++	spin_unlock_bh(&fd->lock);
++	KUNIT_EXPECT_EQ(test, cft_qos_max(ctx), fd->fallback);
++
++	/* Online clears suspended if a cluster was offline across cpufreq_resume(). */
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_suspend(ctx->policy), 0);
++	KUNIT_ASSERT_EQ(test, apple_soc_cpufreq_online(ctx->policy), 0);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_FALSE(test, fd->suspended);
++	KUNIT_EXPECT_TRUE(test, fd->polling);
++	KUNIT_EXPECT_TRUE(test, hrtimer_is_queued(&fd->poll));
++	spin_unlock_bh(&fd->lock);
++
++	/* Failed suspend must restore fast-die polling instead of leaving it paused. */
++	cft_set_cmd(ctx->regs, APPLE_DVFS_CMD_BUSY | 4);
++	KUNIT_EXPECT_EQ(test, apple_soc_cpufreq_suspend(ctx->policy), -EIO);
++	spin_lock_bh(&fd->lock);
++	KUNIT_EXPECT_TRUE(test, fd->polling);
++	KUNIT_EXPECT_TRUE(test, hrtimer_is_queued(&fd->poll));
++	spin_unlock_bh(&fd->lock);
++
++	apple_fast_die_exit(ctx->priv);
++	KUNIT_EXPECT_NULL(test, ctx->priv->fast_die);
++}
++
+ /*
+  * A deferred pending request and a lifted thermal cap must both respect a
+  * newer policy->max, and losing fast-switch ownership must drop any pending
+@@ -3031,6 +3149,7 @@ static struct kunit_case apple_soc_cpufreq_test_cases[] = {
+ 	KUNIT_CASE(cft_test_fast_die_init_required),
+ 	KUNIT_CASE(cft_test_fast_die_init_described),
+ 	KUNIT_CASE(cft_test_fast_die_init_invalid),
++	KUNIT_CASE(cft_test_fast_die_suspend_resume),
+ 	{}
+ };
+ 
+diff --git a/drivers/cpufreq/apple-soc-cpufreq.c b/drivers/cpufreq/apple-soc-cpufreq.c
+index 5ac495ec27ec..1a9eea692213 100644
+--- a/drivers/cpufreq/apple-soc-cpufreq.c
++++ b/drivers/cpufreq/apple-soc-cpufreq.c
+@@ -172,6 +172,7 @@
+  * @warned: the fast limit has been reported unavailable
+  * @per_cpu: the per-CPU deferrable timers sample while the limit is at @max
+  * @stopping: ->exit() is tearing the limit down; do not arm @poll again
++ * @suspended: system sleep paused sampling; do not sample or arm @poll
+  * @max: frequency of the fastest state, in kHz
+  * @fallback: limit while the PMP is not running, in kHz
+  * @start: jiffies when the limit was set up
+@@ -195,6 +196,7 @@ struct apple_fast_die {
+ 	bool warned;
+ 	bool per_cpu;
+ 	bool stopping;
++	bool suspended;
+ 	unsigned int max;
+ 	unsigned int fallback;
+ 	unsigned long start;
+@@ -1816,6 +1818,9 @@ static int apple_soc_cpufreq_set_target(struct cpufreq_policy *policy,
+ 	return apple_soc_cpufreq_request(policy, index);
+ }
+ 
++static void apple_fast_die_suspend(struct apple_fast_die *fd);
++static void apple_fast_die_resume(struct apple_fast_die *fd);
++
+ /*
+  * On a verify_transition SoC policy->cur is the last fast-switch request,
+  * which the cluster may not hold: it may still be pending, be lost to a
+@@ -1829,6 +1834,9 @@ static int apple_soc_cpufreq_suspend(struct cpufreq_policy *policy)
+ {
+ 	struct apple_cpu_priv *priv = policy->driver_data;
+ 	struct apple_fast_die *fd = priv->fast_die;
++	int ret;
++
++	apple_fast_die_suspend(fd);
+ 
+ 	/*
+ 	 * A firmware-driven sleep stops the PMP, and its driver starts it again only after the
+@@ -1846,7 +1854,6 @@ static int apple_soc_cpufreq_suspend(struct cpufreq_policy *policy)
+ 		int pstate = apple_soc_cpufreq_drain(priv);
+ 		unsigned int old_freq, freq;
+ 		unsigned long flags;
+-		int ret;
+ 
+ 		if (policy->suspend_freq && policy->freq_table) {
+ 			int idx = cpufreq_table_find_index_h(policy,
+@@ -1874,6 +1881,7 @@ static int apple_soc_cpufreq_suspend(struct cpufreq_policy *policy)
+ 							      false);
+ 				raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 			}
++			apple_fast_die_resume(fd);
+ 			return ret;
+ 		}
+ 		freq = apple_soc_cpufreq_pstate_freq(policy, pstate);
+@@ -1891,7 +1899,10 @@ static int apple_soc_cpufreq_suspend(struct cpufreq_policy *policy)
+ 		return 0;
+ 	}
+ 
+-	return cpufreq_generic_suspend(policy);
++	ret = cpufreq_generic_suspend(policy);
++	if (ret)
++		apple_fast_die_resume(fd);
++	return ret;
+ }
+ 
+ /* True between PM_HIBERNATION_PREPARE and PM_POST_HIBERNATION. */
+@@ -1947,23 +1958,25 @@ static int apple_soc_cpufreq_resume(struct cpufreq_policy *policy)
+ 		spin_unlock_irqrestore(&fd->lock, flags);
+ 	}
+ 
+-	if (!priv->info->verify_transition ||
+-	    (!pm_resume_via_firmware() &&
+-	     !(hibernation && apple_soc_cpufreq_hibernate_restored_cold())))
+-		return 0;
+-
+-	raw_spin_lock_irqsave(&priv->lock, flags);
+-	reg = readq_relaxed(priv->reg_base + APPLE_DVFS_CMD);
+-	if (!(reg & APPLE_DVFS_CMD_BUSY)) {
+-		unsigned int now = FIELD_GET(APPLE_DVFS_CMD_PS1, reg);
+-
+-		if (now != priv->expected_pstate)
+-			dev_info(priv->cpu_dev, "DVFS state %u after the sleep, %u before\n",
+-				 now, priv->expected_pstate);
+-		priv->expected_pstate = now;
+-		priv->transition_failed = false;
++	if (priv->info->verify_transition &&
++	    (pm_resume_via_firmware() ||
++	     (hibernation && apple_soc_cpufreq_hibernate_restored_cold()))) {
++		raw_spin_lock_irqsave(&priv->lock, flags);
++		reg = readq_relaxed(priv->reg_base + APPLE_DVFS_CMD);
++		if (!(reg & APPLE_DVFS_CMD_BUSY)) {
++			unsigned int now = FIELD_GET(APPLE_DVFS_CMD_PS1, reg);
++
++			if (now != priv->expected_pstate)
++				dev_info(priv->cpu_dev,
++					 "DVFS state %u after the sleep, %u before\n",
++					 now, priv->expected_pstate);
++			priv->expected_pstate = now;
++			priv->transition_failed = false;
++		}
++		raw_spin_unlock_irqrestore(&priv->lock, flags);
+ 	}
+-	raw_spin_unlock_irqrestore(&priv->lock, flags);
++
++	apple_fast_die_resume(priv->fast_die);
+ 
+ 	return 0;
+ }
+@@ -2070,7 +2083,7 @@ static ktime_t apple_fast_die_interval(const struct apple_fast_die *fd)
+ /* Arm the non-deferrable timer if the limit needs it.  Call with @lock held. */
+ static void apple_fast_die_arm(struct apple_fast_die *fd)
+ {
+-	if (fd->stopping || fd->polling ||
++	if (fd->stopping || fd->suspended || fd->polling ||
+ 	    (fd->per_cpu && fd->limit >= fd->max))
+ 		return;
+ 
+@@ -2190,8 +2203,14 @@ static enum hrtimer_restart apple_fast_die_poll(struct hrtimer *t)
+ 	enum hrtimer_restart restart = HRTIMER_NORESTART;
+ 
+ 	spin_lock(&fd->lock);
++	if (fd->stopping || fd->suspended) {
++		fd->polling = false;
++		spin_unlock(&fd->lock);
++		return HRTIMER_NORESTART;
++	}
+ 	apple_fast_die_sample(fd);
+-	if (!fd->stopping && (!fd->per_cpu || fd->limit < fd->max)) {
++	if (!fd->stopping && !fd->suspended &&
++	    (!fd->per_cpu || fd->limit < fd->max)) {
+ 		hrtimer_forward_now(t, apple_fast_die_interval(fd));
+ 		restart = HRTIMER_RESTART;
+ 	} else {
+@@ -2234,7 +2253,7 @@ static void apple_fast_die_tick(struct timer_list *t)
+ 	 * the sample, unless the non-deferrable timer is sampling.
+ 	 */
+ 	if (claimed && spin_trylock(&fd->lock)) {
+-		if (!fd->polling) {
++		if (!fd->polling && !fd->stopping && !fd->suspended) {
+ 			apple_fast_die_sample(fd);
+ 			apple_fast_die_arm(fd);
+ 		}
+@@ -2413,6 +2432,46 @@ static int apple_fast_die_init(struct cpufreq_policy *policy,
+ 	return ret;
+ }
+ 
++/* Pause the non-deferrable sampling timer and pending QoS work across sleep. */
++static void apple_fast_die_suspend(struct apple_fast_die *fd)
++{
++	if (!fd)
++		return;
++
++	spin_lock_bh(&fd->lock);
++	fd->suspended = true;
++	fd->polling = false;
++	spin_unlock_bh(&fd->lock);
++
++	hrtimer_cancel(&fd->poll);
++	if (cancel_work_sync(&fd->work)) {
++		/*
++		 * Resync fd->req on the next sample after resume (or failed
++		 * suspend rollback) so a cancelled QoS update cannot leave
++		 * fd->limit ahead of fd->req.
++		 */
++		spin_lock_bh(&fd->lock);
++		fd->limit = 0;
++		spin_unlock_bh(&fd->lock);
++	}
++}
++
++/* Resume fast die-temperature sampling after sleep or a failed suspend. */
++static void apple_fast_die_resume(struct apple_fast_die *fd)
++{
++	if (!fd)
++		return;
++
++	spin_lock_bh(&fd->lock);
++	if (!fd->suspended) {
++		spin_unlock_bh(&fd->lock);
++		return;
++	}
++	fd->suspended = false;
++	apple_fast_die_arm(fd);
++	spin_unlock_bh(&fd->lock);
++}
++
+ static void apple_fast_die_exit(struct apple_cpu_priv *priv)
+ {
+ 	struct apple_fast_die *fd = priv->fast_die;
+@@ -2758,6 +2817,10 @@ static void apple_soc_cpufreq_exit(struct cpufreq_policy *policy)
+  */
+ static int apple_soc_cpufreq_online(struct cpufreq_policy *policy)
+ {
++	struct apple_cpu_priv *priv = policy->driver_data;
++
++	if (priv)
++		apple_fast_die_resume(priv->fast_die);
+ 	return 0;
+ }
+ 
+

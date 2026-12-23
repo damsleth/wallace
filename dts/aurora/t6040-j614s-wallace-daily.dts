@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0+ OR MIT
 /*
- * Wallace 7.3 daily (tickets 2009/2010), on Aurora ce759008 + Wallace carries:
- * - profile 3: AOP headphone jack, speakers and the six amps off, USB3 (atcphy/dwc3) off (2016 pending);
- * - GPU: PMP, PMC/CLPC, GPU and its mailbox as in the -gpu test chain (CJ extended the PMP/PMC exception to this
- *   daily on 2026-11-08); MCC and DCP stay off (display on simpledrm);
- * - trackpad AFE reset through SMC key gp1c (CJ's exception):
+ * Wallace 7.3 daily, on Aurora ce759008 + Wallace carries:
+ * - profile 3: AOP headphone jack, speakers and the six amps off, USB3 (atcphy/dwc3) off;
+ * - GPU: PMP, PMC/CLPC, GPU and its mailbox as in the -gpu test chain;
+ *   MCC and DCP stay off (display on simpledrm);
+ * - trackpad AFE reset through SMC key gp1c:
  *   restores Aurora's apple,afe-smc, which the base overlay deletes.
  * SD and the NVMe always-on set come from Aurora's j614s.dts; nub_spmi_a1 stays disabled until USB host
  * is enabled (sn201202x.bind gate).
  * &cpuidle okay (tested on hardware first): on T6040 cpuidle-apple's two states are both cpu_do_idle(), the
  * WFI the daily already idled in (no CYC_OVRD write); s2idle then takes tick_freeze/timekeeping_suspend.
- * Needs m1n1 1fca4b30 or later (dart-aop DAPF), else the AOP firmware faults (2003).
+ * Needs m1n1 1fca4b30 or later (dart-aop DAPF), else the AOP firmware faults.
  */
 
 #include "t6040-j614s-wallace-p3.dts"

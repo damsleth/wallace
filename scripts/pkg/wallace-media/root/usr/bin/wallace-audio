@@ -1,0 +1,382 @@
+#!/usr/bin/python3 -I
+"""wallace-audio: the internal speakers, only ever behind speakerguardd v2.
+
+    wallace-audio status      what the speakers do now, and why
+    wallace-audio provision   fetch this Mac's own speaker tuning, check it, run the silent self-check, turn them on
+    wallace-audio disarm      silence, and stay silent over reboots until "provision"
+
+Every check that fails leaves the speakers silent: without /etc/speakerguardd/provision.conf speakerguardd does not run
+(speakerguardd-v2*.service.d/10-wallace-owner.conf) and the amplifiers stay closed. wallace-audio-provision.service runs
+"provision" at boot until the speakers are on, or turned off by hand. "guard" (wallace-audio-guard.service) checks the amplifiers whenever the protection starts, then
+follows the kernel log and disarms at the first amplifier fault. After another kernel speakerguardd repeats its silent
+self-check by itself at the first sign-in. The checks are those of the first test with sound, where a person listened."""
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+CARD, BOARD = "AppleJ614", "j614s"
+CONF = "/etc/speakerguardd/provision.conf"
+TRIAL = "/run/wallace-audio.conf"  # what CONF points to until every check has passed: a power cut takes it away
+OFF = "/var/lib/wallace/audio-disarmed"
+UPG, STATE, LIB = "/var/lib/aurora-speaker-upgrade", "/var/lib/speakerguardd", "/usr/lib/speakerguardd-v2"
+ADT = "/sys/firmware/apple/adt"
+NODE = "/proc/device-tree/sound/status"
+NOT_HERE = "this version of Wallace does not use the internal speakers: use headphones"
+# What provision fetched, else what the installer collected on this Mac
+BUNDLES = [f"{UPG}/bundle", "/lib/firmware/vendor/apple/audio-tuning"]
+BAD = (r"tas2764.*fault|SDZ group shut down|floor not set|safe level not set|Failed to (un)?lock volume|"
+       r"Failed to enable regulator")
+# The speaker names of this Mac's tuning (AID34), and what its limits may be at most (degrees C)
+ROLES = {"W_L_1": 130, "W_L_2": 130, "W_R_1": 130, "W_R_2": 130, "T_L": 140, "T_R": 140}
+
+
+class Stop(Exception):
+    """A check failed: the speakers stay, or go, silent."""
+
+
+class Later(Exception):
+    """Not possible now (no network yet, no card): try at the next boot."""
+
+
+def run(*argv, timeout=60, check=False):
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Stop(f"{argv[0]}: {e}") from None
+    if check and r.returncode:
+        raise Stop(f"{' '.join(argv[:3])}: exit {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
+    return r
+
+
+def say(msg):
+    print(f"wallace-audio: {msg}", flush=True)
+
+
+# ---- the judges: text in, Stop out ------------------------------------------------------------------------------------
+def controls(text):
+    """amixer -i contents -> {name: (values, ceiling in dB or None)}"""
+    out = {}
+    for block in re.split(r"(?m)^numid=", text)[1:]:
+        name = re.search(r"name='([^']*)'", block)
+        val = re.search(r"(?m)^  : values=(.*)$", block)
+        top = re.search(r"max=(-?\d+)", block)
+        db = re.search(r"dBscale-min=(-?[\d.]+)dB,step=([\d.]+)dB", block)
+        if name and val:
+            out[name[1]] = (val[1], float(db[1]) + float(db[2]) * int(top[1]) if db and top else None)
+    return out
+
+
+def judge_amps(text, idle):
+    """The volume ceiling of the running kernel, in dB."""
+    c = controls(text)
+    vol = [v for n, v in c.items() if n.endswith(" Speaker Volume")]
+    fault = [v for n, v in c.items() if n.endswith(" Amp Fault Status")]
+    if len(vol) != 6 or len(fault) != 6:
+        raise Stop(f"expected six amplifiers, read {len(vol)} volumes and {len(fault)} fault states")
+    top = {db for _, db in vol}
+    if top not in ({-30}, {0}):  # kernels up to -8, and later ones. The driver sets it before the card appears, for good
+        raise Stop(f"the amplifiers' ceilings are not all -30 dB or all 0 dB: {[db for _, db in vol]}")
+    if any(v != "0,0,0" for v, _ in fault):
+        raise Stop(f"an amplifier reports a fault: {[v for v, _ in fault]}")
+    if idle and any(v != "0" for v, _ in vol):
+        raise Stop("the amplifiers are open although nothing plays")
+    return top.pop()
+
+
+def judge_limits(dump):
+    found = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            if "num_channels" in o and isinstance(o.get("channels"), list):
+                for ch in o["channels"]:
+                    ch = ch if isinstance(ch, dict) else {}
+                    found.append((ch.get("speaker_name"), (ch.get("ol_thermal") or {}).get("temperature_limit")))
+            for x in o.values():
+                walk(x)
+        elif isinstance(o, list):
+            for x in o:
+                walk(x)
+
+    walk(dump)
+    if sorted(str(n) for n, _ in found) != sorted(ROLES):
+        raise Stop(f"the tuning does not name this Mac's six speakers once each ({len(found)} channels)")
+    for name, limit in found:
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 < limit <= ROLES[name]:
+            raise Stop(f"the coil temperature limit of {name} is missing or above {ROLES[name]} C")
+
+
+def judge_identity(v):
+    want = {"verified": True, "kind": "Installer", "board": BOARD, "unit_bound": True}
+    bad = [k for k, x in want.items() if v.get(k) != x]
+    if bad:
+        raise Stop(f"the stored tuning is not this Mac's own verified one ({', '.join(bad)})")
+
+
+def judge_record(report, bind, kernel):
+    rec = report.get("record") or {}
+    if rec.get("result") != "pass" or rec.get("kernel") != kernel or rec.get("reasons") != []:
+        raise Stop(f"the silent self-check did not pass on this kernel: {rec.get('result')} {rec.get('reasons')}")
+    kv = dict(line.split("=", 1) for line in bind.splitlines() if "=" in line)
+    want = {"result": "pass", "kernel": kernel}
+    bad = [k for k, x in want.items() if kv.get(k) != x]
+    if bad:
+        raise Stop(f"the self-check's record is not for this kernel ({', '.join(bad)})")
+
+
+# ---- this machine -----------------------------------------------------------------------------------------------------
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def load(path):
+    try:
+        return json.loads(read(path))
+    except (OSError, ValueError) as e:
+        raise Stop(f"{path}: {e}") from None
+
+
+def amps(idle=False):
+    return judge_amps(run("amixer", "-c", CARD, "-i", "contents", check=True).stdout, idle)
+
+
+def record():
+    try:
+        judge_record(load(f"{STATE}/selfcheck.json"), read(f"{STATE}/selfcheck.bind"), os.uname().release)
+    except OSError as e:
+        raise Stop(f"no self-check record: {e}") from None
+
+
+def grants():
+    return run("dmesg", check=True).stdout.count("Speaker protection granted")
+
+
+def active(unit):
+    code = run("systemctl", "is-active", "-q", unit).returncode
+    if code not in (0, 3):
+        raise Stop(f"{unit}: its state is not readable (exit {code})")
+    return code == 0
+
+
+def off_here():
+    """This version's device tree leaves the speaker card off: nothing below can work, and nothing can sound."""
+    try:
+        return read(NODE).rstrip("\0") == "disabled"
+    except OSError:
+        return False
+
+
+def ready(tries=60):
+    if read("/proc/device-tree/compatible").split("\0")[0] != f"apple,{BOARD}":
+        raise Stop(f"this is not a {BOARD}: its limits are not known here")
+    for _ in range(tries):
+        if os.path.exists(f"/proc/asound/{CARD}"):
+            return amps()
+        time.sleep(0.5)
+    raise Later("no speaker card: the kernel or the boot loader did not bring the amplifiers up")
+
+
+def disarm(why, latch=True):
+    """Files first: nothing may be armed at the next boot even if a stop below hangs."""
+    if latch:
+        os.makedirs(os.path.dirname(OFF), exist_ok=True)
+        with open(OFF, "w") as f:
+            f.write(f"{time.strftime('%F %T')} {why}\n")
+    if os.path.lexists(CONF):
+        os.unlink(CONF)
+    # Not waited for: the guard is bound to this service and would be stopped before it has said why.
+    run("systemctl", "stop", "--no-block", "speakerguardd-v2.service")
+    say(f"speakers off: {why}")
+
+
+def off():
+    """By hand: off is said only when the protection has stopped and the amplifiers are closed."""
+    disarm("turned off by hand")
+    run("systemctl", "stop", "speakerguardd-v2.service", timeout=120, check=True)
+    if active("speakerguardd-v2.service"):
+        raise Stop("speakerguardd still runs. Restart the Mac: it does not start again")
+    if os.path.exists(f"/proc/asound/{CARD}"):
+        amps(idle=True)
+
+
+def owner():
+    m = re.search(r"(?m)^OWNER=([a-z_][a-z0-9_-]*)$", read("/etc/wallace/owner.conf"))
+    if not m or run("id", "-u", m[1]).returncode:
+        raise Later("the desktop user of /etc/wallace/owner.conf does not exist yet")
+    return m[1]
+
+
+def stored():
+    return next((d for d in BUNDLES if os.path.isdir(d)), None)
+
+
+def tuning(adt):
+    """This Mac's tuning, stored and checked. It is Apple's data for one unit: it stays in root's directories."""
+    if not stored():
+        if not os.path.exists(adt):
+            raise Later(f"no {adt}: the kernel does not export the Apple device tree (CONFIG_APPLE_ADT_SYSFS)")
+        say("fetching this Mac's speaker tuning from Apple's restore image (about 26 MB)")
+        r = run("aurora-speaker-upgrade", "run", "--no-switch", "--adt", adt, timeout=900)
+        if r.returncode or not stored():
+            raise Later(f"the tuning could not be fetched (exit {r.returncode}): "
+                        f"{(r.stderr or r.stdout).strip()[-300:]}")
+    for cmd, judge in (("identify", judge_identity), ("dump", judge_limits)):
+        r = run("aurora-speaker-tuning", cmd, "--json", "--bundle", stored(), timeout=120, check=True)
+        try:
+            judge(json.loads(r.stdout))
+        except (ValueError, AttributeError, TypeError) as e:
+            raise Stop(f"the tuning reader's {cmd} is not readable: {e}") from None
+
+
+def write_conf(user, checked):
+    os.makedirs(os.path.dirname(CONF), mode=0o755, exist_ok=True)
+    path = f"{CONF}.new" if checked else TRIAL
+    with open(path, "w") as f:
+        f.write("# Written by wallace-audio. wallace speakers off takes it away.\n"
+                f"SGV2_SEAT_USER={user}\n# The bundle collected for this Mac\nSGV2_BUNDLE={stored()}\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path, 0o644)
+    if not checked:
+        if os.path.lexists(f"{CONF}.new"):
+            os.unlink(f"{CONF}.new")
+        os.symlink(TRIAL, f"{CONF}.new")
+    os.replace(f"{CONF}.new", CONF)
+
+
+def arm(user):
+    """The self-check stage of the first test with sound, in its order. Silent. The desktop's sound stops for a few seconds."""
+    prov = f"{LIB}/speakerguardd-provision"
+    run(prov, "session-stop", "--user", user, timeout=90, check=True)
+    try:
+        for f in ("selfcheck.bind", "selfcheck.json"):  # a new record, not an older one's word
+            if os.path.exists(f"{STATE}/{f}"):
+                os.unlink(f"{STATE}/{f}")
+        before = grants()
+        write_conf(user, checked=False)
+        for step in ("-provision", "-selfcheck", "-switchtest"):
+            unit = f"speakerguardd-v2{step}.service"
+            run("systemctl", "start", unit, timeout=360, check=True)
+            res = run("systemctl", "show", "-p", "Result", "--value", unit).stdout.strip()
+            if res != "success":
+                raise Stop(f"{unit}: {res}")
+        if os.path.exists("/run/speakerguardd-graph/selfcheck.deferred"):
+            raise Stop("the switch test is still pending")
+        record()
+        mid = grants()
+        if mid - before != 1:
+            raise Stop(f"{mid - before} grants in the switch test, expected exactly one")
+        run("systemctl", "start", "speakerguardd-v2.service", timeout=90, check=True)
+        time.sleep(5)
+        if not active("speakerguardd-v2.service"):
+            raise Stop("the protection did not start")
+        if grants() != mid:
+            raise Stop("the amplifiers were opened with nothing playing")
+        amps(idle=True)
+        write_conf(user, checked=True)
+    except BaseException as e:
+        disarm(str(e), latch=isinstance(e, Stop))
+        raise
+    finally:
+        run(prov, "session-start", "--user", user, "--graph-unit", "speakerguardd-v2-graph.service", timeout=260)
+
+
+def provision(adt):
+    if off_here():
+        raise Stop(NOT_HERE)
+    with open("/run/wallace-audio.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.exists(OFF):  # first: if this cannot finish now, the next boot goes on
+            os.unlink(OFF)
+        ready()
+        if os.path.exists(CONF) and active("speakerguardd-v2.service"):
+            record()
+            say("the speakers are on")
+            return
+        user = owner()
+        tuning(adt)
+        arm(user)
+        say("the speakers are on")
+
+
+def guard():
+    """Runs as long as the protection does (BindsTo)."""
+    log = subprocess.Popen(["journalctl", "-k", "-f", "-n", "0", "-o", "cat", "--grep", BAD], text=True,
+                           stdout=subprocess.PIPE)
+    try:
+        ready()
+        record()
+    except (Stop, Later) as e:
+        log.kill()
+        disarm(str(e))
+        return 1
+    for line in log.stdout:
+        if re.search(BAD, line):
+            disarm(f"amplifier message in the kernel log: {line.strip()}")
+            return 1
+    return 1  # the follower ended: systemd starts the guard again
+
+
+def status():
+    if off_here():
+        print(f"speakers     off: {NOT_HERE}")
+        return 1
+    why = run(f"{LIB}/speakerguardd-gate", "explain").stdout.strip().splitlines()[-1:] or ["unknown"]
+    try:
+        hw = f"six amplifiers, no fault, ceiling {ready(1):g} dB"
+    except (Stop, Later, OSError) as e:
+        hw = f"PROBLEM: {e}"
+    on = os.path.exists(CONF) and active("speakerguardd-v2.service")
+    last = run("journalctl", "-b", "-u", "wallace-audio-provision.service", "-g", "stay silent", "-n", "1", "-o", "cat")
+    if on:
+        state = "on"
+    elif os.path.exists(OFF):
+        state = "off: " + read(OFF).strip()
+    else:
+        state = "not on yet: " + (last.stdout.strip().partition("stay silent: ")[2] or "the first check runs after sign-in")
+    print(f"speakers     {state}")
+    print(f"amplifiers   {hw}")
+    print(f"tuning       {'stored (this Mac only)' if stored() else 'not fetched yet'}")
+    print(f"decision     {why[0]}")
+    print(f"guard        {'running' if active('wallace-audio-guard.service') else 'not running'}")
+    cards = re.findall(r"(?m)^ *\d+ \[(\S+)", read("/proc/asound/cards"))
+    print(f"sound cards  {', '.join(cards)}")
+    return 0 if on else 1
+
+
+def main(argv):
+    cmd = argv[0] if argv else ""
+    if cmd not in ("status", "provision", "disarm", "guard") or (argv[1:] and (cmd != "provision" or len(argv) != 3
+                                                                               or argv[1] != "--adt")):
+        print(__doc__.split("\n\nEvery")[0])
+        return 2
+    # A stop in the middle of arming must run the cleanup that disarms.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if os.geteuid():
+        os.execvp("sudo", ["sudo", "/usr/bin/wallace-audio", *argv])
+    try:
+        if cmd == "status":
+            return status()
+        if cmd == "guard":
+            return guard()
+        if cmd == "disarm":
+            off()
+        else:
+            provision(argv[2] if argv[1:] else ADT)
+        return 0
+    except Stop as e:
+        say(f"STOP, the speakers stay silent: {e}" if cmd != "disarm" else f"STOP: {e}")
+        return 1
+    except Later as e:
+        say(f"not now, the speakers stay silent: {e}")
+        return 75
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

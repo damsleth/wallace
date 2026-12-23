@@ -1,0 +1,75 @@
+From 001124ffbddf23d2b5ef068aeb2a83ea38a1ad9b Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 08:01:51 +0100
+Subject: [PATCH 50/54] drm/apple: T6040: check for an unbound external
+ processor under its lock (Wallace)
+
+device_is_bound() must be called with the device's lock held, and
+apple_drm_dcpext_unbound() did not. Take it with a trylock: the check runs
+in the PM notifier chain, and dcp's probe and remove register and
+unregister PM notifiers under that same device lock, so waiting for it
+there could deadlock. A lock that is held means that a driver is coming or
+going, which is no moment to sleep either.
+
+PM_SUSPEND_PREPARE is sent before user space is frozen, so a driver can
+still be unbound after it. Check again in .prepare, where user space is
+frozen and probing blocked.
+
+Fixes: 5992f4a66dc6 ("drm/apple: T6040: no sleep with an external processor that has no driver (Wallace)")
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/apple/apple_drv.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index fd084159fa0d..6da4480acc50 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -4246,22 +4246,28 @@ static void apple_drm_pm_resume_work(struct work_struct *work)
+  * suspend-to-idle. Without one (deferred, unbound, t6041_dcpext=0) the domain goes off with its
+  * last user, the DART, under a processor that still runs, which resets the SoC. The display gate
+  * enables the DART of each processor that the boot loader started, and the processor after it.
++ *
++ * A held device lock means a probe or an unbind under way, or sysfs: no sleep then either. Never wait
++ * for it. dcp's probe and remove take the PM notifier chain's lock under it, which our caller holds.
+  */
+ static bool apple_drm_dcpext_unbound(void)
+ {
+ 	for_each_compatible_node_scoped(np, NULL, "apple,t6041-dcpext") {
+ 		struct device_node *dart __free(device_node) = of_parse_phandle(np, "iommus", 0);
+ 		struct platform_device *pdev;
+-		bool bound;
++		bool bound = false;
+ 
+ 		if (!of_device_is_available(dart))
+ 			continue;
+ 		pdev = of_find_device_by_node(np);
+-		bound = pdev && device_is_bound(&pdev->dev);
++		if (pdev && device_trylock(&pdev->dev)) {
++			bound = device_is_bound(&pdev->dev);
++			device_unlock(&pdev->dev);
++		}
+ 		platform_device_put(pdev);
+ 		if (bound)
+ 			continue;
+-		pr_warn("%pOF: sleep refused: this external display processor has no driver\n", np);
++		pr_warn("%pOF: sleep refused: this external display processor has no driver, or it is being changed\n", np);
+ 		return true;
+ 	}
+ 	return false;
+@@ -4294,7 +4300,14 @@ static int apple_drm_pm_notify(struct notifier_block *nb, unsigned long action,
+ 	return ret;
+ }
+ 
++/* Again with user space frozen and probing blocked: a driver may have gone since PM_SUSPEND_PREPARE. */
++static int apple_platform_prepare(struct device *dev)
++{
++	return apple_drm_dcpext_unbound() ? -EBUSY : 0;
++}
++
+ static const struct dev_pm_ops apple_platform_pm_ops = {
++	.prepare	= apple_platform_prepare,
+ 	.suspend	= apple_platform_suspend,
+ 	.resume		= apple_platform_resume,
+ #ifdef CONFIG_HIBERNATION
+

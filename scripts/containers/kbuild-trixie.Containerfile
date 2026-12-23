@@ -1,4 +1,4 @@
-# Wallace kernel build image for the Aurora 7.3 base (BUILDHOST, 2026-11-02): localhost/wallace-kbuild:trixie.
+# Wallace kernel build image for the Aurora 7.3 base: localhost/wallace-kbuild:trixie.
 # debian:trixie with the kbuild deps plus Debian's own Rust-for-Linux toolchain, which meets Aurora 7.3's
 # minimums (rustc >= 1.85, bindgen >= 0.71.1, libclang >= 17): rustc/rust-src 1.85, bindgen 0.71, clang/lld/llvm 19.
 # Builds use LLVM=1 like Aurora. cargo + patch build Aurora's pinned, layout-corrected bindgen 0.73.2

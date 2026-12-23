@@ -1,0 +1,7 @@
+# The internal disk holds macOS. File managers must not offer to mount or format any part of it, nor the loop devices
+# this system runs from.
+SUBSYSTEM=="block", KERNEL=="nvme*|loop*", ENV{UDISKS_IGNORE}="1"
+# Speed: more read-ahead on the root and home images; no probing of the two
+# small firmware namespaces.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="loop0|loop1", ATTR{queue/read_ahead_kb}="1024"
+SUBSYSTEM=="block", KERNEL=="nvme0n2|nvme0n3", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"

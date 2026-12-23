@@ -1,0 +1,71 @@
+From 2d2c3769aab393876fc06824a2050f14ac8b1e9d Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 18:07:57 +0100
+Subject: [PATCH 40/54] usb: typec: tipd: the entry's liquid check knows a port
+ without a result (Wallace)
+
+beta3.1 aborts a sleep in sn201202x_suspend() if the port is not dry and
+not mitigated (sn201202x_sleep_unmitigated()). Since "LDCM mitigation only
+for reported liquid" a port without any result is unmitigated on purpose,
+and the prepare lets the machine sleep with that port down. The new check
+would then abort every such sleep right after it.
+
+Leave that state out of the check. Reported liquid without a mitigation
+still keeps the machine awake.
+
+The KUnit case for the check called the mitigation without reporting
+liquid, which no longer sends the command: let its refresh set ldcm_wet as
+the driver does, and add the case without a result.
+
+Not run on hardware.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/usb/typec/tipd/sn201202x-pm-test.c | 11 +++++++++++
+ drivers/usb/typec/tipd/spmi.c              |  3 +++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/usb/typec/tipd/sn201202x-pm-test.c b/drivers/usb/typec/tipd/sn201202x-pm-test.c
+index a630d442d11d..c71b760a7c13 100644
+--- a/drivers/usb/typec/tipd/sn201202x-pm-test.c
++++ b/drivers/usb/typec/tipd/sn201202x-pm-test.c
+@@ -714,6 +714,9 @@ static void sn201202x_test_refresh(struct tps6598x *tps)
+ {
+ 	sn201202x_test_refreshes++;
+ 	tps->contaminant = sn201202x_test_contaminant;
++	/* As sn201202x_ldcm_result(): only reported liquid is mitigated */
++	container_of(tps, struct sn201202x, cd.tps)->ldcm_wet =
++		tps->contaminant == TYPEC_CONTAMINANT_LIQUID;
+ 	if (tps->contaminant != TYPEC_CONTAMINANT_NONE)
+ 		sn201202x_ldcm_set_mitigation(tps, true);
+ }
+@@ -762,6 +765,14 @@ static void sn201202x_sleep_mask_liquid_test(struct kunit *test)
+ 	KUNIT_ASSERT_EQ(test, sn201202x_suspend(t->dev), 0);
+ 	KUNIT_EXPECT_FALSE(test, t->sn.ldcm_mitigated);
+ 	KUNIT_EXPECT_EQ(test, sn201202x_test_wakeups(t), 1);
++	KUNIT_ASSERT_EQ(test, sn201202x_resume(t->dev), 0);
++
++	/* No result, no liquid reported: unmitigated on purpose, and no reason to stay awake */
++	sn201202x_test_contaminant = TYPEC_CONTAMINANT_UNKNOWN;
++	t->event = cpu_to_le64(SN201202X_INT_LDCM_UPDATE);
++	KUNIT_ASSERT_EQ(test, sn201202x_suspend(t->dev), 0);
++	KUNIT_EXPECT_FALSE(test, t->sn.ldcm_mitigated);
++	KUNIT_EXPECT_EQ(test, sn201202x_test_wakeups(t), 1);
+ 	KUNIT_EXPECT_EQ(test, sn201202x_resume(t->dev), 0);
+ 	tps->contaminant_ops = NULL;
+ }
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index ba9b13cccbd3..e85a87bfed60 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -1517,6 +1517,9 @@ static bool sn201202x_sleep_unmitigated(struct sn201202x *sn)
+ 	if (!tps->contaminant_ops || tps->contaminant == TYPEC_CONTAMINANT_NONE ||
+ 	    sn->ldcm_mitigated)
+ 		return false;
++	/* Wallace: no result and no liquid reported is unmitigated on purpose, see the prepare */
++	if (!sn->ldcm_wet && tps->contaminant == TYPEC_CONTAMINANT_UNKNOWN)
++		return false;
+ 	dev_warn(tps->dev, "connector not dry and its mitigation failed, not sleeping\n");
+ 	return true;
+ }
+

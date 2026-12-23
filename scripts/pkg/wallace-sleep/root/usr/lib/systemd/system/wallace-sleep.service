@@ -1,0 +1,10 @@
+[Unit]
+Description=Turn sleep on where the kernel and the device tree have the sleep parts
+After=local-fs.target
+Before=systemd-logind.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/wallace-sleep boot
+TimeoutStartSec=20

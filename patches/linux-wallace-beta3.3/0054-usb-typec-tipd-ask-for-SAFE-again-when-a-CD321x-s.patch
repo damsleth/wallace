@@ -1,0 +1,164 @@
+From 6c8fd6b7c9bc7faa45ea4b7f1d8e692a5dcc96d0 Mon Sep 17 00:00:00 2001
+From: Ryan Murray <ryan@aurorasilicon.org>
+Date: Tue, 22 Dec 2026 17:52:37 +1100
+Subject: [PATCH 54/54] usb: typec: tipd: ask for SAFE again when a CD321x's
+ first try failed
+
+A replug takes the old connection down through SAFE before it sets the new
+one up. If a provider refuses SAFE for now, the display route with -EAGAIN
+while it still puts the display down, the change is retried from a fresh
+read. By then the plug's change is used up and the partner is dropped, so
+the retry sees nothing to take down and asks for DisplayPort at once. The
+route takes no other state until SAFE went through: three attempts fail and
+the port gives up until the next event.
+
+On a MacBook Neo a USB-C monitor that reconnected as the system entered
+deep sleep stayed dark after the wake that way, until it was replugged.
+
+Remember that a connection is still to be taken down, until SAFE went
+through. That is not pm.force_reconnect, which also stops a deferred
+activation from being resumed and lasts until the whole change is done.
+
+Signed-off-by: Ryan Murray <ryan@aurorasilicon.org>
+(cherry picked from commit cbab63490826e5f717e39d73655cbaef7daf0dc5)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/usb/typec/tipd/cd321x-mux-test.c | 42 +++++++++++++++++++++++-
+ drivers/usb/typec/tipd/core.c            | 10 +++++-
+ drivers/usb/typec/tipd/tps6598x.h        |  2 ++
+ 3 files changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tipd/cd321x-mux-test.c b/drivers/usb/typec/tipd/cd321x-mux-test.c
+index 424bf349d305..3c5bb77fe6d8 100644
+--- a/drivers/usb/typec/tipd/cd321x-mux-test.c
++++ b/drivers/usb/typec/tipd/cd321x-mux-test.c
+@@ -89,12 +89,16 @@ struct cd321x_mux_test;
+  * cannot park the PIPE, it fails every change with @held_ret. @log records the
+  * states asked for: s(afe), u(sb) or o(ther), in capitals when refused, and
+  * @refused counts the refusals. The display route also fails to quiesce,
+- * before any provider changes, while @prepare_held.
++ * before any provider changes, while @prepare_held. For its next @quiescing
++ * requests for SAFE it is still busy putting the display down, and until one
++ * went through it takes nothing else, as dcp_typec_route_prepare() does.
+  */
+ struct cd321x_mux_test_phy {
+ 	struct cd321x_mux_test *test;
+ 	bool held;
+ 	bool prepare_held;
++	unsigned int quiescing;
++	bool safe_pending;
+ 	int held_ret;
+ 	char log[64];
+ 	unsigned int refused;
+@@ -200,6 +204,13 @@ static int cd321x_mux_test_prepare(struct typec_mux_dev *mux, struct typec_mux_s
+ {
+ 	struct cd321x_mux_test_phy *phy = typec_mux_get_drvdata(mux);
+ 
++	if (state->mode == TYPEC_STATE_SAFE) {
++		phy->safe_pending = phy->quiescing;
++		if (phy->quiescing)
++			phy->quiescing--;
++	}
++	if (phy->safe_pending)
++		return -EAGAIN;
+ 	return phy->prepare_held ? phy->held_ret : 0;
+ }
+ 
+@@ -1156,6 +1167,34 @@ static void cd321x_mux_charger_drops_to_safe_test(struct kunit *test)
+ 	KUNIT_EXPECT_STREQ(test, t->phy.log, "sus");
+ }
+ 
++/*
++ * A cable that came back while the display route still puts the display down:
++ * the change ends with SAFE refused, after the partner is gone and the change
++ * of the plug is used up. The retry has to ask for SAFE again, as the route
++ * takes no other state before it.
++ */
++static void cd321x_mux_j700_replug_route_busy_test(struct kunit *test)
++{
++	struct cd321x_mux_test *t = cd321x_mux_test_j700_port(test);
++
++	cd321x_mux_test_attach(t);
++	cd321x_mux_test_settle(test, t);
++	cd321x_mux_test_expect_usb(test, t);
++
++	memset(t->phy.log, 0, sizeof(t->phy.log));
++	memset(t->display.log, 0, sizeof(t->display.log));
++	t->display.quiescing = 2;
++	t->status = 0;
++	cd321x_mux_test_event(t, APPLE_CD_REG_INT_PLUG_EVENT);
++	t->status = TPS_STATUS_PLUG_PRESENT;
++	cd321x_mux_test_event(t, APPLE_CD_REG_INT_PLUG_EVENT);
++	cd321x_mux_test_settle(test, t);
++	KUNIT_EXPECT_STREQ(test, t->phy.log, "su");
++	KUNIT_EXPECT_STREQ(test, t->display.log, "su");
++	KUNIT_EXPECT_FALSE(test, t->cd.safe_due);
++	cd321x_mux_test_expect_usb(test, t);
++}
++
+ static void cd321x_mux_plug_only_replacement_test(struct kunit *test)
+ {
+ 	struct cd321x_mux_test *t = cd321x_mux_test_port(test, true);
+@@ -1218,6 +1257,7 @@ static struct kunit_case cd321x_mux_cases[] = {
+ 	KUNIT_CASE(cd321x_mux_held_recovers_quietly_test),
+ 	KUNIT_CASE(cd321x_mux_held_gives_up_warns_once_test),
+ 	KUNIT_CASE(cd321x_mux_unretried_timeout_warns_test),
++	KUNIT_CASE(cd321x_mux_j700_replug_route_busy_test),
+ 	KUNIT_CASE(cd321x_mux_plug_only_replacement_test),
+ 	KUNIT_CASE(cd321x_mux_power_only_safe_test),
+ 	KUNIT_CASE(cd321x_mux_charger_drops_to_safe_test),
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index fcd6466fc56b..8d5e354e1771 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -1629,7 +1629,7 @@ static void cd321x_update_work(struct work_struct *work)
+ 	bool new_connected = st.status & TPS_STATUS_PLUG_PRESENT;
+ 	u32 reset = 0;
+ 
+-	if (cd321x->pm.force_reconnect)
++	if (cd321x->pm.force_reconnect || cd321x->safe_due)
+ 		reset |= CD321X_DP_RESET_FORCED;
+ 	if (st.status_changed & TPS_STATUS_PLUG_PRESENT)
+ 		reset |= CD321X_DP_RESET_PLUG;
+@@ -1702,6 +1702,12 @@ static void cd321x_update_work(struct work_struct *work)
+ 		reset |= CD321X_DP_RESET_PARTNER;
+ 	if (!new_connected)
+ 		reset |= CD321X_DP_RESET_UNPLUG;
++	/*
++	 * A retry reads the port afresh and finds no change any more. If this one ends before
++	 * SAFE went through, the retry has to take the connection down all the same: the display
++	 * route takes no other state until then.
++	 */
++	cd321x->safe_due = !new_connected || was_disconnected;
+ 
+ 	/* DisplayPort pin D joining the running USB 3 link keeps the role. */
+ 	bool dp_joins = dp_mode_changed && !was_disconnected && new_role == old_role &&
+@@ -1794,6 +1800,7 @@ static void cd321x_update_work(struct work_struct *work)
+ 			cd321x->state = old_state;
+ 			goto retry;
+ 		}
++		cd321x->safe_due = false;
+ 		cd321x->dp_status = 0;
+ 		cd321x->dp_conf = 0;
+ 		cd321x->display_route_active = false;
+@@ -1970,6 +1977,7 @@ static void cd321x_update_work(struct work_struct *work)
+ 		cd321x->pm.force_reconnect = false;
+ 		cd321x->pm.provider_busy = false;
+ 		cd321x->state_valid = false;
++		cd321x->safe_due = false;
+ 		dev_err(tps->dev, "Type-C provider shut down; automatic retries stopped\n");
+ 		tipd_boot_order_done(tps);
+ 		return;
+diff --git a/drivers/usb/typec/tipd/tps6598x.h b/drivers/usb/typec/tipd/tps6598x.h
+index 565f0d63e9e8..1d6bd301de75 100644
+--- a/drivers/usb/typec/tipd/tps6598x.h
++++ b/drivers/usb/typec/tipd/tps6598x.h
+@@ -546,6 +546,8 @@ struct cd321x {
+ 	struct typec_mux *mux;
+ 	struct typec_mux_state state;
+ 	bool state_valid;
++	/* A connection is to be taken down through SAFE before anything else is set */
++	bool safe_due;
+ 	u32 dp_status;
+ 	u32 dp_conf;
+ 	/* SN201202x: the partner's DP status is current for this DP connection */

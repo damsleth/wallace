@@ -33,11 +33,10 @@ M1N1_ALIGNMENT = 0x4000
 # Measured 2026-07-25: 64 MiB and 256 MiB graded probes both load in FULL, so no
 # enrolled-object size ceiling was found. This stays a sanity policy (a runaway object
 # is still a bug) but is set to the largest size actually proven good.
-# See evidence/2026-07-25-t6040-object-size-ceiling.md.
 MAX_OBJECT_SIZE = 256 * 1024 * 1024
 MAX_COMPRESSED_EXPANSION = 1024 * 1024 * 1024
 MAX_KERNEL_RESERVE = 512 * 1024 * 1024
-# 128 MiB, restored on evidence after being wrongly removed (ticket 160).
+# 128 MiB, restored on evidence after being wrongly removed.
 #
 # HISTORY, because the mistake matters more than the number. This was 256 MiB. On 2026-07-26
 # it correctly REJECTED the first capability-first graphical image ("initramfs expands to
@@ -49,8 +48,8 @@ MAX_KERNEL_RESERVE = 512 * 1024 * 1024
 # The guard had caught a real boot failure and was overridden.
 #
 # MEASURED: expanded initramfs of 13.1, 50.8, 60.5 and 97.3 MiB all decode and boot; 278.9 MiB
-# fails. The true limit lies in (97.3, 278.9] MiB and is NOT yet measured — ticket 160 bisects
-# it. 128 MiB sits above every proven-good size with margin and well below the known-bad one.
+# fails. The true limit lies in (97.3, 278.9] MiB and is NOT yet measured.
+# 128 MiB sits above every proven-good size with margin and well below the known-bad one.
 # Do not raise this again without a live boot proving the larger size decodes.
 MAX_INITRAMFS_EXPANDED = 128 * 1024 * 1024
 MAX_DTB_SIZE = 2 * 1024 * 1024
@@ -95,8 +94,8 @@ PAGE_SIZE_NAMES = {0: "unspecified", 1: "4K", 2: "16K", 3: "64K"}
 def kernel_page_size(data: bytes) -> str:
     """Page size from the arm64 Image header: flags u64 LE at +24, bits 1-2.
 
-    Ticket 154. Reported so an object's kernel ABI is visible without unpacking it —
-    the 4 KiB/16 KiB difference is what ticket 147 had to establish by hand. Never infer
+    Reported so an object's kernel ABI is visible without unpacking it —
+    the 4 KiB/16 KiB difference had to be established by hand once. Never infer
     this from `strings`: a 16 KiB Image can contain a literal "4K pages" message string.
     """
     if len(data) < 0x3C or data[0x38:0x3C] != KERNEL_MAGIC:
@@ -280,7 +279,7 @@ def parse_payload_stream(data: bytes, start: int, allow_fs_image: bool = False) 
                 # a FILESYSTEM IMAGE instead: m1n1's load_cpio() performs no content
                 # validation, so with CONFIG_BLK_DEV_RAM Linux loads a non-cpio initrd
                 # into /dev/ram0 and root=/dev/ram0 mounts it. That is the persistent-root
-                # rehearsal of ticket 145, and it is only accepted when explicitly
+                # rehearsal, and it is only accepted when explicitly
                 # requested, so a genuinely malformed initramfs still fails by default.
                 if allow_fs_image and len(payload) > 0x440 and payload[0x438:0x43A] == EXT_SB_MAGIC:
                     pass
@@ -387,9 +386,8 @@ def verify_object(
     # executes a misaligned enrolled object: m1n1 is not entered at all, nothing
     # appears on the panel, no gadget enumerates, and iBoot resets about every 5 s
     # five times before showing "needs to be reinstalled". This was the root cause of
-    # every enrolled-boot failure on 2026-07-25 (ticket 129) and took six wrong
+    # every enrolled-boot failure on 2026-07-25 and took six wrong
     # hypotheses to find, so it is a hard error here, not a warning.
-    # See evidence/2026-07-25-t6040-enrolled-payload-rootcause.md.
     if len(object_data) % M1N1_ALIGNMENT:
         pad = M1N1_ALIGNMENT - (len(object_data) % M1N1_ALIGNMENT)
         raise VerificationError(
@@ -482,7 +480,7 @@ def self_test() -> None:
     variable = f"chosen.bootargs={bootargs}\n".encode()
     good = bytes(m1n1) + variable + kernel_gz + bytes(dtb) + cpio_gz + b"\0" * 4
     # Real objects must be a whole number of 16 KiB pages (iBoot will not execute
-    # anything else — ticket 129), and verify_object now enforces that, so the
+    # anything else), and verify_object now enforces that, so the
     # synthetic objects used here are padded the same way the builder pads.
     good += b"\0" * (-len(good) % M1N1_ALIGNMENT)
     expected = {"kernel": kernel_gz, "dtb": bytes(dtb), "initramfs": cpio_gz}
@@ -560,7 +558,7 @@ def main() -> int:
     )
     parser.add_argument("--initrd-fs-image", action="store_true",
                         help="accept a filesystem image (ext2/3/4) as the wrapped initrd, "
-                             "for root=/dev/ram0 objects (ticket 145)")
+                             "for root=/dev/ram0 objects")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -608,9 +606,9 @@ def main() -> int:
             f"size={result['object']['size']} entry=0x{RAW_ENTRY_POINT:x}"
         )
         for record in result["records"]:
-            # Surface the kernel's page size (ticket 154): the 4 KiB/16 KiB ABI is not
+            # Surface the kernel's page size: the 4 KiB/16 KiB ABI is not
             # otherwise visible without unpacking the object by hand, which is how
-            # ticket 147 had to establish it.
+            # it was found out once.
             suffix = ""
             if record.get("page_size"):
                 suffix = f"  pages={record['page_size']}"

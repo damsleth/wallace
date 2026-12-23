@@ -1,0 +1,12 @@
+# After 99-aurora-limine.hook, which writes the menu anew.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Finishing the boot menu...
+When = PostTransaction
+Exec = /usr/lib/wallace/wallace-snapshot menu

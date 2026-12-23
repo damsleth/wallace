@@ -1,0 +1,25 @@
+[Unit]
+Description=Wallace first start: keyboard, language, time zone, account and password
+# aurora-firstboot.service comes next. It shows the recovery key, or asks by itself for whatever this did not finish.
+ConditionPathExists=/var/lib/aurora/firstboot/pending
+ConditionKernelCommandLine=!aurora.firstboot=text
+After=local-fs.target systemd-user-sessions.service systemd-vconsole-setup.service wallace-splash-end.service
+Before=aurora-firstboot.service wallace-firstboot.service display-manager.service getty@tty1.service
+RequiresMountsFor=/boot /boot/efi /home
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# systemd's status lines and the kernel's messages would write over them.
+ExecStartPre=-/usr/bin/kill -s RTMIN+21 1
+ExecStartPre=-/usr/bin/dmesg --console-level 1
+ExecStart=/usr/lib/wallace/wallace-setup owner
+TimeoutStartSec=infinity
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+# The password is in this process: no core dump of it.
+LimitCORE=0

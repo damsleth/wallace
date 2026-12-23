@@ -1,0 +1,13 @@
+# The login screen. wallace-greeter shows the graphical one and falls back to the text one.
+[terminal]
+vt = 1
+
+# The service that opens the keyring too: /etc/pam.d/wallace-greetd.
+[general]
+service = "wallace-greetd"
+
+[default_session]
+command = "/usr/lib/wallace/wallace-greeter"
+user = "greeter"
+# The login screen itself has no keyring; without this line greetd uses the service above for it.
+service = "greetd"

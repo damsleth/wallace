@@ -1,0 +1,40 @@
+From 65cf300eb3b4565632b1e3fc451d86ac39ace462 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Wed, 23 Dec 2026 03:19:41 +0100
+Subject: [PATCH 43/54] drm/apple: keep a USB-C display's crossbar powered in
+ s2idle (Wallace)
+
+Ported from bb8e6bde2b9a ("soc: apple: display-gate: sleep check covers the
+USB-C ports' PHYs and crossbars"), its dcp-fabric.c part unchanged.
+
+An external display processor may drive a USB-C display instead of HDMI. The
+crossbar of the active route goes on the wakeup path like the fixed one. The
+display-gate part is left out: that driver is not on this base.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/apple/dcp-fabric.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/apple/dcp-fabric.c b/drivers/gpu/drm/apple/dcp-fabric.c
+index 4a500417984e..86d11f287b64 100644
+--- a/drivers/gpu/drm/apple/dcp-fabric.c
++++ b/drivers/gpu/drm/apple/dcp-fabric.c
+@@ -6395,12 +6395,15 @@ void dcp_sleep_hold_phys(struct apple_dcp *dcp)
+  */
+ void dcp_sleep_hold_xbars(struct apple_dcp *dcp)
+ {
+-	struct mux_control *xbar[2];
++	struct apple_dcp_typec_route *route;
++	struct mux_control *xbar[3];
+ 	unsigned int i;
+ 
+ 	guard(mutex)(&dcp_typec_fabric_lock);
+ 	xbar[0] = dcp->xbar;
+ 	xbar[1] = dcp->fixed_xbar;
++	route = dcp->active_typec_route;
++	xbar[2] = route ? route->active_xbar ?: route->xbar : NULL;
+ 	for (i = 0; i < ARRAY_SIZE(xbar); i++)
+ 		if (!IS_ERR_OR_NULL(xbar[i]) && xbar[i]->chip->dev.parent)
+ 			device_set_wakeup_path(xbar[i]->chip->dev.parent);
+

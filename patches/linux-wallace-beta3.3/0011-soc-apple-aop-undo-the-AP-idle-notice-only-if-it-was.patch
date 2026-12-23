@@ -1,0 +1,234 @@
+From 4d3a753b5f8b693f16e5f230bfa25a72a26b8725 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 23:36:40 +0100
+Subject: [PATCH 11/54] soc: apple: aop: undo the AP idle notice only if it was
+ posted
+
+sleep_enter() set ap_idle before telling the AOP that the AP goes idle, so
+every failure made sleep_undo() send AP ON. The firmware stores the state
+when the message arrives and treats a repeated state as fatal ("Invalid AP
+power"). After a missing or wrong acknowledgment the undo is right: the
+request arrived. After a failed mailbox send it is not: the firmware still
+holds ON, and the undo's ON would crash it.
+
+Add apple_rtkit_ap_power_posted(), which reports whether the request was
+written to the mailbox (every error of the send path comes before the
+write), and set ap_idle from it. The two cases now log different lines.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 11756d698429c4d27ee261959b6b891b99a28151)
+---
+ drivers/soc/apple/aop.rs        | 34 ++++++++++++++++++----------
+ drivers/soc/apple/rtkit-test.c  | 40 +++++++++++++++++++++++++++++++++
+ drivers/soc/apple/rtkit.c       | 36 +++++++++++++++++++++++++----
+ include/linux/soc/apple/rtkit.h |  3 +++
+ 4 files changed, 97 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/soc/apple/aop.rs b/drivers/soc/apple/aop.rs
+index a910e4936a43..4b8fa49ed18e 100644
+--- a/drivers/soc/apple/aop.rs
++++ b/drivers/soc/apple/aop.rs
+@@ -1993,14 +1993,17 @@ impl AopData {
+ 
+     /// Tells the firmware about the AP's power state. Waits with the RTKit lock
+     /// dropped, as the answer shares a worker with messages that take it.
+-    fn ap_power(&self, on: bool) -> Result<()> {
+-        let rtk = (*self.rtkit.lock())
+-            .as_ref()
+-            .map(|rtk| rtk.as_raw())
+-            .ok_or(ENODEV)?;
++    /// The flag says whether the request was posted: without that the firmware
++    /// still holds the old state, and it crashes on a repeated one.
++    fn ap_power(&self, on: bool) -> (bool, Result<()>) {
++        let Some(rtk) = (*self.rtkit.lock()).as_ref().map(|rtk| rtk.as_raw()) else {
++            return (false, Err(ENODEV));
++        };
++        let mut posted = false;
+         // SAFETY: the handle lives until removal, which holds the device lock
+-        // that system sleep also runs under.
+-        to_result(unsafe { bindings::apple_rtkit_ap_power(rtk, on) })
++        // that system sleep also runs under. `posted` outlives the call.
++        let ret = unsafe { bindings::apple_rtkit_ap_power_posted(rtk, on, &mut posted) };
++        (posted, to_result(ret))
+     }
+ 
+     /// A crashed firmware hears nothing more, so it's left out of every sleep from then on,
+@@ -2020,7 +2023,7 @@ impl AopData {
+         let stopped = self.sleep_stopped.xchg(0, Relaxed);
+         let was_idle = self.ap_idle.load(Relaxed);
+         if self.ap_idle.xchg(false, Relaxed) {
+-            if let Err(e) = self.ap_power(true) {
++            if let (_, Err(e)) = self.ap_power(true) {
+                 dev_err!(self.dev, "Wake notice not answered ({:?})", e);
+             }
+         }
+@@ -2103,10 +2106,17 @@ impl AopData {
+                 .store(self.sleep_stopped.load(Relaxed) | (1 << index), Relaxed);
+         }
+         if result.is_ok() && notice & AOP_S2R_AP_IDLE != 0 && wake_endpoint.is_none() {
+-            // Set first: a notice without an answer may still have been taken.
+-            self.ap_idle.store(true, Relaxed);
+-            result = self.ap_power(false).inspect_err(|e| {
+-                dev_err!(self.dev, "Sleep notice not answered ({:?})", e);
++            // A notice without an answer may still have been taken, so it is undone.
++            // One that was never posted is not: a second "on" crashes the firmware.
++            let (posted, answer) = self.ap_power(false);
++            self.ap_idle.store(posted, Relaxed);
++            result = answer.inspect_err(|e| {
++                dev_err!(
++                    self.dev,
++                    "Sleep notice {} ({:?})",
++                    if posted { "not answered" } else { "not sent" },
++                    e
++                );
+             });
+         }
+         if result.is_err() {
+diff --git a/drivers/soc/apple/rtkit-test.c b/drivers/soc/apple/rtkit-test.c
+index 52a293fde530..746940b6a1e2 100644
+--- a/drivers/soc/apple/rtkit-test.c
++++ b/drivers/soc/apple/rtkit-test.c
+@@ -2210,8 +2210,48 @@ static void rtk_test_readopt_balances_saved_jobs_on_cancel(struct kunit *test)
+ 	rtk_test_sync_ack_state = NULL;
+ }
+ 
++static void rtk_test_ack_ap_idle(struct rtk_test_ctx *ctx, u8 ep, u64 message)
++{
++	apple_rtkit_management_rx(ctx->rtk,
++		rtk_test_mgmt(APPLE_RTKIT_MGMT_SET_AP_PWR_STATE_ACK,
++			      FIELD_PREP(APPLE_RTKIT_MGMT_PWR_STATE,
++					 APPLE_RTKIT_PWR_STATE_IDLE)));
++}
++
++/* Only a request that left for the firmware may be undone: a repeated state is fatal to it. */
++static void rtk_test_ap_power_posted(struct kunit *test)
++{
++	struct rtk_test_ctx *ctx = test->priv;
++	struct apple_rtkit *rtk = ctx->rtk;
++	bool posted = true;
++
++	rtk->ap_power_state = APPLE_RTKIT_PWR_STATE_ON;
++	rtk->handshake_timeout_ms = 10;
++
++	/* The send failed. */
++	ctx->send_ret = -ETIMEDOUT;
++	KUNIT_EXPECT_EQ(test, apple_rtkit_ap_power_posted(rtk, false, &posted), -ETIMEDOUT);
++	KUNIT_EXPECT_FALSE(test, posted);
++
++	/* Sent, no acknowledgment. */
++	ctx->send_ret = 0;
++	KUNIT_EXPECT_EQ(test, apple_rtkit_ap_power_posted(rtk, false, &posted), -ETIME);
++	KUNIT_EXPECT_TRUE(test, posted);
++
++	/* Sent and acknowledged. */
++	ctx->on_send = rtk_test_ack_ap_idle;
++	KUNIT_EXPECT_EQ(test, apple_rtkit_ap_power_posted(rtk, false, &posted), 0);
++	KUNIT_EXPECT_TRUE(test, posted);
++
++	/* A crashed co-processor is sent nothing. */
++	rtk->crashed = true;
++	KUNIT_EXPECT_EQ(test, apple_rtkit_ap_power_posted(rtk, true, &posted), -EINVAL);
++	KUNIT_EXPECT_FALSE(test, posted);
++}
++
+ static struct kunit_case apple_rtkit_test_cases[] = {
+ 	KUNIT_CASE(rtk_test_hello_accepts_supported),
++	KUNIT_CASE(rtk_test_ap_power_posted),
+ 	KUNIT_CASE(rtk_test_hello_rejects_unsupported),
+ 	KUNIT_CASE(rtk_test_hello_client_version),
+ 	KUNIT_CASE(rtk_test_epmap_starts_system_endpoints),
+diff --git a/drivers/soc/apple/rtkit.c b/drivers/soc/apple/rtkit.c
+index 8f36cc4155d5..4e0c1ebd2141 100644
+--- a/drivers/soc/apple/rtkit.c
++++ b/drivers/soc/apple/rtkit.c
+@@ -3240,13 +3240,19 @@ void apple_rtkit_detach_retaining_context(struct apple_rtkit *rtk)
+ }
+ EXPORT_SYMBOL_GPL(apple_rtkit_detach_retaining_context);
+ 
+-/* With @ms 0, the wait is the handshake timeout's. */
++/*
++ * With @ms 0, the wait is the handshake timeout's. @posted, if not NULL, says whether the
++ * request reached the mailbox: every error of the send itself comes before the write.
++ */
+ static int apple_rtkit_set_ap_power_state_ms(struct apple_rtkit *rtk,
+-					     unsigned int state, unsigned int ms)
++					     unsigned int state, unsigned int ms,
++					     bool *posted)
+ {
+ 	u64 msg;
+ 	int ret;
+ 
++	if (posted)
++		*posted = false;
+ 	reinit_completion(&rtk->ap_pwr_ack_completion);
+ 
+ 	msg = FIELD_PREP(APPLE_RTKIT_MGMT_PWR_STATE, state);
+@@ -3254,6 +3260,8 @@ static int apple_rtkit_set_ap_power_state_ms(struct apple_rtkit *rtk,
+ 					  msg);
+ 	if (ret)
+ 		return ret;
++	if (posted)
++		*posted = true;
+ 
+ 	ret = apple_rtkit_wait_ms(rtk, &rtk->ap_pwr_ack_completion, ms);
+ 	if (ret)
+@@ -3267,7 +3275,7 @@ static int apple_rtkit_set_ap_power_state_ms(struct apple_rtkit *rtk,
+ static int apple_rtkit_set_ap_power_state(struct apple_rtkit *rtk,
+ 					  unsigned int state)
+ {
+-	return apple_rtkit_set_ap_power_state_ms(rtk, state, 0);
++	return apple_rtkit_set_ap_power_state_ms(rtk, state, 0, NULL);
+ }
+ 
+ /* Ask the IOP for a power state and wait for its acknowledgment; the caller judges the state. */
+@@ -3611,6 +3619,26 @@ int apple_rtkit_ap_power(struct apple_rtkit *rtk, bool on)
+ }
+ EXPORT_SYMBOL_GPL(apple_rtkit_ap_power);
+ 
++/**
++ * apple_rtkit_ap_power_posted() - Set the AP power state, and say if the request went out
++ * @rtk: RTKit reference
++ * @on: ON if true, IDLE if false
++ * @posted: set to whether the request was written to the mailbox, also on failure
++ *
++ * apple_rtkit_ap_power() for a caller that undoes a failed request. The firmware takes
++ * the state when the request arrives and treats a repeated state as fatal, so an undo is
++ * right after a missing acknowledgment and wrong after a failed send.
++ *
++ * Context: Process context. May sleep.
++ * Return: 0 once the co-processor has acknowledged the state asked for, or a negative error.
++ */
++int apple_rtkit_ap_power_posted(struct apple_rtkit *rtk, bool on, bool *posted)
++{
++	return apple_rtkit_set_ap_power_state_ms(rtk, on ? APPLE_RTKIT_PWR_STATE_ON :
++						 APPLE_RTKIT_PWR_STATE_IDLE, 0, posted);
++}
++EXPORT_SYMBOL_GPL(apple_rtkit_ap_power_posted);
++
+ int apple_rtkit_ap_power_noirq(struct apple_rtkit *rtk, bool on)
+ {
+ 	int ret;
+@@ -3643,7 +3671,7 @@ int apple_rtkit_ap_power_timeout(struct apple_rtkit *rtk, bool on, unsigned int
+ 	unsigned int state = on ? APPLE_RTKIT_PWR_STATE_ON : APPLE_RTKIT_PWR_STATE_IDLE;
+ 	int ret;
+ 
+-	ret = apple_rtkit_set_ap_power_state_ms(rtk, state, ms);
++	ret = apple_rtkit_set_ap_power_state_ms(rtk, state, ms, NULL);
+ 	if (ret == -ETIME)
+ 		dev_warn(rtk->dev, "RTKit: AP power %#x not acknowledged within %u ms, state %#x\n",
+ 			 state, ms ?: rtk->handshake_timeout_ms, rtk->ap_power_state);
+diff --git a/include/linux/soc/apple/rtkit.h b/include/linux/soc/apple/rtkit.h
+index 49edbe2fce77..2e4fa1664f66 100644
+--- a/include/linux/soc/apple/rtkit.h
++++ b/include/linux/soc/apple/rtkit.h
+@@ -431,6 +431,9 @@ void apple_rtkit_set_warm_epmap_mask(struct apple_rtkit *rtk, u32 last_mask);
+  */
+ int apple_rtkit_ap_power(struct apple_rtkit *rtk, bool on);
+ 
++/* The same; @posted says whether the request reached the mailbox, so whether an undo is due. */
++int apple_rtkit_ap_power_posted(struct apple_rtkit *rtk, bool on, bool *posted);
++
+ /* The same, for a noirq phase: device interrupts are off, so it polls. */
+ int apple_rtkit_ap_power_noirq(struct apple_rtkit *rtk, bool on);
+ 
+

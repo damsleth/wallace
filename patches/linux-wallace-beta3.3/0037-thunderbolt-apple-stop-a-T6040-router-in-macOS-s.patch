@@ -1,0 +1,271 @@
+From 49009098f49b0d0d908338dbf2aee6043b515a56 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 15:08:12 +0100
+Subject: [PATCH 37/54] thunderbolt: apple: stop a T6040 router in macOS's
+ order
+
+On T6040 a router's co-processor that does not answer its power-off within
+a second lost its power anyway, and the Type-C PHY was told that the router
+had stopped while its power domains were only queued to go off. macOS waits
+up to 20 s for each answer and never cuts power under a running router. It
+also takes the PCIe-C port's domain and the router's PCIe and USB3 domains
+off before the co-processor's power-off, and the CIO domain after it.
+
+Do the same on T6040 machines (ordered_stop), with each domain seen off in
+PMGR before the next step and the PHY told last. The PCIe-C domain goes
+after the children are removed, not straight after the port is down: the
+port's host holds that domain and writes port registers as it unbinds.
+
+If the port, a domain or the co-processor does not go down, what is on
+stays on, the PHY stays in CIO and the port is disabled until the next
+boot: starts and later cable changes return -EHOSTDOWN, which ends the
+Type-C controller's retries, and deep sleep and hibernation are refused.
+The domains stay held across an unbind, and the device does not bind again.
+
+A start that fails once the CIO reset has started the co-processor takes
+the same way down. A start that works is unchanged. So are T6041 and T6032,
+whose routers use the same hardware description: the machine decides.
+
+Not run on hardware.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit cf9f2bb531b74f28624a987120d7565929b40ea8)
+---
+ drivers/thunderbolt/apple.c | 126 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 124 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+index eb7a5b61ba0b..ec556429ab9f 100644
+--- a/drivers/thunderbolt/apple.c
++++ b/drivers/thunderbolt/apple.c
+@@ -410,6 +410,8 @@ static const struct apple_cio_hw apple_cio_t6040_hw = {
+ #define APPLE_CIO_SRAM_IOVA_BASE 0x10000000
+ 
+ #define APPLE_CIO_NHI_BOOT_TIMEOUT_MS 10000
++/* ordered_stop: how long macOS waits for each answer to the router's power-off */
++#define APPLE_CIO_POWEROFF_TIMEOUT_MS 20000
+ #define APPLE_CIO_PCIEC_READY_DELAY_MS 300
+ 
+ /* Observation only: no extra control requests or downstream enumeration. */
+@@ -643,6 +645,8 @@ struct apple_cio {
+ 	struct dev_pm_domain_list *pd_list;
+ 	unsigned int pd_held;
+ 	bool reset_failed;
++	bool ordered_stop; /* T6040: see apple_cio_ordered_off() */
++	int pcie_stop_error; /* protected by lock: the last PCIe-C port stop */
+ 
+ 	struct mutex lock; /* serializes cable transitions and ACIO power up/down */
+ 	bool removing; /* protected by lock */
+@@ -2370,6 +2374,8 @@ static bool apple_cio_stop_pcie_tunnel(struct apple_cio *acio)
+ 	mutex_lock(&acio->pcie_tunnel_lock);
+ 	ret = apple_cio_quiesce_pcie_tunnel_locked(acio);
+ 	mutex_unlock(&acio->pcie_tunnel_lock);
++	/* A stop comes here twice: the second try can finish a port the first left up. */
++	acio->pcie_stop_error = ret;
+ 	if (ret)
+ 		dev_warn(acio->dev,
+ 			 "failed to quiesce PCIe-C before NHI shutdown: %d\n", ret);
+@@ -4120,6 +4126,93 @@ static void apple_cio_power_down(struct apple_cio *acio)
+ 		dev_info(acio->dev, "ACIO reset boundary: PMGR domains off\n");
+ }
+ 
++/* Drop the router's hold on power domain @i and wait until PMGR has it off. */
++static int apple_cio_domain_off(struct apple_cio *acio, unsigned int i)
++{
++	struct device *pd;
++	bool on;
++	int ret;
++
++	if (i >= acio->pd_list->num_pds || !acio->pd_list->pd_links[i])
++		return 0;
++	pd = acio->pd_list->pd_devs[i];
++	dev_pm_syscore_device(pd, false);
++	device_link_del(acio->pd_list->pd_links[i]);
++	acio->pd_list->pd_links[i] = NULL;
++	/* Link removal only queues idle, and the mailbox lets go of its domain the same way. */
++	pm_runtime_suspend(pd);
++	ret = read_poll_timeout(dev_pm_genpd_is_on, on, !on, 1000, USEC_PER_SEC, false, pd);
++	if (!ret)
++		ret = apple_pmgr_ps_verify_off(pd);
++	if (ret)
++		dev_err(acio->dev, "power domain %u did not go off: %d\n", i, ret);
++	return ret;
++}
++
++/*
++ * ordered_stop: power the router off once its children are gone, in macOS's
++ * order. The domains are those of the device tree: 0 the router (CIO), 1 its
++ * PCIe and 2 its USB3 side, 3 the PCIe-C port. The port's domain cannot go
++ * before the children: its host still writes port registers as it unbinds.
++ *
++ * Power is never cut under a router that may still run. If a step fails, what
++ * is on stays on, also after an unbind, the PHY is not told and so stays in
++ * CIO, and the port is not started again until the next boot.
++ */
++static int apple_cio_ordered_off(struct apple_cio *acio)
++{
++	struct dev_pm_domain_list *pds = acio->pd_list;
++	int i, ret = acio->pcie_stop_error;
++
++	if (!ret)
++		ret = apple_cio_domain_off(acio, 3);
++	if (!ret)
++		ret = apple_cio_domain_off(acio, 1);
++	if (!ret)
++		ret = apple_cio_domain_off(acio, 2);
++	/* An ERR_PTR: the CIO reset started the CPU, but there is no RTKit to stop it with. */
++	if (!ret && IS_ERR(acio->rtk))
++		ret = PTR_ERR(acio->rtk);
++	if (!ret && acio->rtk) {
++		apple_rtkit_set_handshake_timeout(acio->rtk, APPLE_CIO_POWEROFF_TIMEOUT_MS);
++		ret = apple_rtkit_poweroff(acio->rtk);
++		if (ret)
++			dev_err(acio->dev, "the router's co-processor did not power off: %d\n",
++				ret);
++	}
++	/* High only if the router left it driven high with the cable still in */
++	if (!ret && acio->rtk && !acio->lstx_gpio)
++		apple_cio_lstx_hold(acio, acio->current_cable_info && acio->target_cable_info &&
++				    (readl(acio->rc_base + APPLE_CIO_M3_CTRL) &
++				     APPLE_CIO_LSTX_CTRL_LEVEL));
++	/* Its shared buffers are all in the router's SRAM: nothing it may still use is freed. */
++	if (!IS_ERR_OR_NULL(acio->rtk))
++		apple_rtkit_free(acio->rtk);
++	acio->rtk = NULL;
++	if (!ret)
++		ret = apple_cio_domain_off(acio, 0);
++	if (!ret) {
++		apple_t6040_cio_router_stopped(acio->t6040_phy);
++		return 0;
++	}
++
++	acio->reset_failed = true;
++	for (i = 0; i < pds->num_pds; i++) {
++		if (!pds->pd_links[i] && !dev_pm_genpd_is_on(pds->pd_devs[i]))
++			continue;
++		pm_runtime_get_sync(pds->pd_devs[i]);
++		dev_pm_syscore_device(pds->pd_devs[i], true);
++	}
++	/* Leak the domains on purpose: devres would power them off at an unbind. */
++	pds->num_pds = 0;
++	/* Nor may a new bind, which knows nothing of this, start the router. */
++	if (device_set_driver_override(acio->dev, "router-not-stopped"))
++		dev_warn(acio->dev, "do not bind this device again before a reboot\n");
++	dev_err(acio->dev, "the router did not stop (%d): it stays powered, port disabled until reboot\n",
++		ret);
++	return -EHOSTDOWN;
++}
++
+ /**
+  * apple_cio_stop - Stop and power down the ACIO complex
+  * @acio: ACIO complex to stop
+@@ -4131,7 +4224,8 @@ static void apple_cio_power_down(struct apple_cio *acio)
+  *
+  * Return: 0 once the complex is off; else the router's sleep error, with
+  * the port still up (APPLE_CIO_AWAKE_KEEP) or only its children removed
+- * (APPLE_CIO_AWAKE_HOLD).
++ * (APPLE_CIO_AWAKE_HOLD). With ordered_stop, -EHOSTDOWN if the router did not
++ * stop: its children are gone and the port is disabled until the next boot.
+  */
+ static int apple_cio_stop(struct apple_cio *acio, enum apple_cio_awake awake)
+ {
+@@ -4153,6 +4247,11 @@ static int apple_cio_stop(struct apple_cio *acio, enum apple_cio_awake awake)
+ 	if (ret)
+ 		dev_err(acio->dev, "powering off its domains with the router awake\n");
+ 
++	if (acio->ordered_stop) {
++		ret = apple_cio_ordered_off(acio);
++		goto stopped;
++	}
++
+ 	/* Try to shut down and power off the co-processor gracefully */
+ 	if (!READ_ONCE(acio->rtk_off)) {
+ 		ret = apple_rtkit_poweroff(acio->rtk);
+@@ -4183,7 +4282,9 @@ static int apple_cio_stop(struct apple_cio *acio, enum apple_cio_awake awake)
+ 	apple_cio_power_down(acio);
+ 	/* The PHY may leave CIO, or take it down for a sleep, from here on. */
+ 	apple_t6040_cio_router_stopped(acio->t6040_phy);
++	ret = 0;
+ 
++stopped:
+ 	acio->current_cable_info = 0;
+ 	WRITE_ONCE(acio->wake_restart_owed, false);
+ 	WRITE_ONCE(acio->wake_restart_refused, false);
+@@ -4193,7 +4294,7 @@ static int apple_cio_stop(struct apple_cio *acio, enum apple_cio_awake awake)
+ 	if (!acio->link_lost_restart)
+ 		acio->link_lost_cycles = 0;
+ 	acio->link_lost_restart = false;
+-	return 0;
++	return ret;
+ }
+ 
+ /*
+@@ -4497,18 +4598,27 @@ static int apple_cio_start(struct apple_cio *acio)
+ 	/* A router this start brought up with its NHI goes with the co-processor. */
+ 	apple_cio_remove_children(acio, APPLE_CIO_AWAKE_FORCE);
+ err_shutdown_rtkit:
++	if (acio->ordered_stop)
++		goto remove_links;
+ 	/* Ignore errors here since we're about to cut power to the entire block anyway */
+ 	apple_rtkit_poweroff(acio->rtk);
+ 	if (acio->hw->lstx_after_boot)
+ 		apple_cio_lstx_hold(acio, false);
+ err_free_rtkit:
++	if (acio->ordered_stop)
++		goto remove_links;
+ 	apple_rtkit_free(acio->rtk);
+ remove_links:
++	if (acio->ordered_stop) {
++		apple_cio_ordered_off(acio);
++		goto standby;
++	}
+ 	acio->rtk = NULL;
+ 	apple_cio_cpu_halt(acio);
+ 	/* Cut power to reset the entire block  */
+ 	apple_cio_power_down(acio);
+ 	apple_t6040_cio_router_stopped(acio->t6040_phy);
++standby:
+ 	apple_cio_standby_start(acio);
+ 	return ret;
+ }
+@@ -4927,6 +5037,10 @@ static int apple_cio_tbt_switch_set(struct typec_thunderbolt_switch_dev *sw,
+ 	if (acio->removing)
+ 		return data->state == TYPEC_THUNDERBOLT_SWITCH_OFF ? 0 : -ESHUTDOWN;
+ 
++	/* The router still runs: CD321x stops retrying, and the PHY has to stay in CIO. */
++	if (acio->ordered_stop && acio->reset_failed)
++		return -EHOSTDOWN;
++
+ 	if (data->state == TYPEC_THUNDERBOLT_SWITCH_WAKE) {
+ 		acio->sleep_phase = APPLE_CIO_SLEEP_OPEN;
+ 		acio->sleep_restart_owed = false;
+@@ -5206,6 +5320,9 @@ static bool apple_cio_deep_vetoed(struct device *dev)
+ 	int ret = 0;
+ 
+ 	guard(mutex)(&acio->lock);
++	/* A router that did not stop loses its power in a deep sleep. */
++	if (acio->ordered_stop && acio->reset_failed)
++		return true;
+ 	if (acio->removing || acio->resume_recovery_failed || !acio->current_cable_info)
+ 		return false;
+ 	guard(mutex)(&acio->pcie_tunnel_lock);
+@@ -5232,6 +5349,9 @@ static int apple_cio_sleep_teardown(struct apple_cio *acio, bool hibernation)
+ 	cancel_delayed_work_sync(&acio->resume_link_work);
+ 
+ 	guard(mutex)(&acio->lock);
++	/* No image or deep sleep over a router that did not stop; s2idle leaves it as it is. */
++	if (acio->ordered_stop && acio->reset_failed)
++		return removes ? -EHOSTDOWN : 0;
+ 	if (acio->removing || acio->resume_recovery_failed || !acio->current_cable_info)
+ 		return 0;
+ 
+@@ -5890,6 +6010,8 @@ static int apple_cio_probe(struct platform_device *pdev)
+ 	 * router as it was, with no tunnelled USB3.
+ 	 */
+ 	if (acio->hw == &apple_cio_t6040_hw) {
++		/* T6041 and T6032 routers share this description, but keep their stop. */
++		acio->ordered_stop = of_machine_is_compatible("apple,t6040");
+ 		acio->t6040_phy = devm_phy_optional_get(dev, NULL);
+ 		if (IS_ERR(acio->t6040_phy))
+ 			return dev_err_probe(dev, PTR_ERR(acio->t6040_phy),
+

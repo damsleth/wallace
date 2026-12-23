@@ -1,0 +1,111 @@
+From 0b1782722393ccb47c46c5419a1602af9979e276 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:04:49 +0100
+Subject: [PATCH 14/54] watchdog: apple: reset out of a suspend-to-idle under
+ test (Wallace)
+
+Without the sleep controller the watchdog stops at suspend, so a machine
+that hangs in a suspend-to-idle stays hung until its power button is held.
+apple_wdt.s2idle_timeout=<seconds> arms WD1 for the length of the sleep
+instead, and disarms it once every device has resumed. The registers are
+the ones the driver writes for a restart. Default 0: nothing changes.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit b5f1c0e0ba8d2b689febd7632e342505efa92a9b)
+---
+ drivers/watchdog/apple_wdt.c | 49 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/watchdog/apple_wdt.c b/drivers/watchdog/apple_wdt.c
+index 5deee5dd2138..5675115d1f1c 100644
+--- a/drivers/watchdog/apple_wdt.c
++++ b/drivers/watchdog/apple_wdt.c
+@@ -103,6 +103,7 @@ struct apple_wdt {
+ 	unsigned long clk_rate;
+ 	bool wd1_hib_backstop;
+ 	bool hib_backstop;
++	bool s2idle_armed;
+ };
+ 
+ static unsigned int hibernation_restore_timeout =
+@@ -111,6 +112,16 @@ module_param(hibernation_restore_timeout, uint, 0644);
+ MODULE_PARM_DESC(hibernation_restore_timeout,
+ 		 "Hibernation-restore backstop timeout in seconds (0 = disable, default 150, capped at 3600 on the SMC deadline path)");
+ 
++/*
++ * Wallace: a suspend-to-idle under test. A hang in it is a hard hang, as the watchdog stops with
++ * the system. With this set WD1 is armed instead, from before the first device suspends until
++ * after the last has resumed, so that a sleep that does not come back resets the machine.
++ */
++static unsigned int s2idle_timeout;
++module_param(s2idle_timeout, uint, 0644);
++MODULE_PARM_DESC(s2idle_timeout,
++		 "Reset the machine if a suspend-to-idle takes longer than this many seconds (default 0: off, at most about 178)");
++
+ static struct apple_wdt *apple_wdt_instance;
+ 
+ static struct apple_wdt *to_apple_wdt(struct watchdog_device *wdd)
+@@ -836,11 +847,43 @@ static bool apple_wdt_hw_armed(struct apple_wdt *wdt)
+ 	return !!(ctrl & APPLE_WDT_CTRL_RESET_EN);
+ }
+ 
++/* Only the plain WD1 route, the one this driver's restart also resets through. */
++static int apple_wdt_prepare(struct device *dev)
++{
++	struct apple_wdt *wdt = dev_get_drvdata(dev);
++	unsigned int s = READ_ONCE(s2idle_timeout);
++
++	if (!s || pm_suspend_target_state != PM_SUSPEND_TO_IDLE || wdt->reconfig ||
++	    apple_wdt_sleep_owned(dev))
++		return 0;
++
++	writel_relaxed(0, wdt->regs + APPLE_WDT_WD1_CTRL);
++	writel_relaxed(0, wdt->regs + APPLE_WDT_WD1_CUR_TIME);
++	writel_relaxed(apple_wdt_timeout_ticks(wdt, s), wdt->regs + APPLE_WDT_WD1_BITE_TIME);
++	writel(APPLE_WDT_CTRL_RESET_EN, wdt->regs + APPLE_WDT_WD1_CTRL);
++	wdt->s2idle_armed = true;
++	dev_info(dev, "suspend-to-idle: reset in %u s unless it ends\n", s);
++	return 0;
++}
++
++static void apple_wdt_complete(struct device *dev)
++{
++	struct apple_wdt *wdt = dev_get_drvdata(dev);
++
++	if (!wdt->s2idle_armed)
++		return;
++	wdt->s2idle_armed = false;
++	writel(0, wdt->regs + APPLE_WDT_WD1_CTRL);
++	if (watchdog_active(&wdt->wdd) || watchdog_hw_running(&wdt->wdd))
++		apple_wdt_start(&wdt->wdd);
++	dev_info(dev, "suspend-to-idle over, reset disarmed\n");
++}
++
+ static int apple_wdt_resume(struct device *dev)
+ {
+ 	struct apple_wdt *wdt = dev_get_drvdata(dev);
+ 
+-	if (apple_wdt_sleep_owned(dev))
++	if (wdt->s2idle_armed || apple_wdt_sleep_owned(dev))
+ 		return 0;
+ 
+ 	if (watchdog_active(&wdt->wdd) || watchdog_hw_running(&wdt->wdd))
+@@ -854,7 +897,7 @@ static int apple_wdt_suspend(struct device *dev)
+ 	struct apple_wdt *wdt = dev_get_drvdata(dev);
+ 
+ 	/* The sleep's safety net: a hang in a later .suspend still resets. */
+-	if (apple_wdt_sleep_owned(dev))
++	if (wdt->s2idle_armed || apple_wdt_sleep_owned(dev))
+ 		return 0;
+ 
+ 	if (watchdog_active(&wdt->wdd) || watchdog_hw_running(&wdt->wdd))
+@@ -937,6 +980,8 @@ static int apple_wdt_restore(struct device *dev)
+ }
+ 
+ static const struct dev_pm_ops apple_wdt_pm_ops = {
++	.prepare = pm_sleep_ptr(apple_wdt_prepare),
++	.complete = pm_sleep_ptr(apple_wdt_complete),
+ 	.suspend = pm_sleep_ptr(apple_wdt_suspend),
+ 	.resume = pm_sleep_ptr(apple_wdt_resume),
+ 	.freeze = pm_sleep_ptr(apple_wdt_freeze),
+

@@ -1,7 +1,7 @@
 # Build the Wallace 7.3 daily kernel (Aurora ce759008 + patches/linux-wallace-7.3, AURORA_PROFILE=daily)
 # natively on the free arm64 runner and attach Image + DTBs to a release.
 # This is the daily without the v7.3.3 merge, and the release is not a boot object: nothing here is preflighted
-# (docs/BUILD_RECIPE.md) or enrolled.
+# or enrolled.
 name: kernel 7.3 daily
 
 on:
@@ -12,6 +12,7 @@ on:
       - patches/linux-wallace-7.3/**
       - dts/aurora/**
       - scripts/t6040-kbuild-aurora.sh
+      - scripts/kernel-source-archive.sh
       - scripts/containers/kbuild-trixie.Containerfile
       - .github/workflows/kernel-7.3-daily.yml
 
@@ -57,14 +58,20 @@ jobs:
               SRCREPO=/build/linux BUILD_DIR=/build/linux REF=HEAD AURORA_PROFILE=daily ARTIFACT_SUFFIX=daily \
                 BINDGEN=/build/bindgen/bin/bindgen bash /w/scripts/t6040-kbuild-aurora.sh'
 
-      - name: Release Image and DTBs
+      - name: Pack the complete source
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' # the container made the tree as root
+          scripts/kernel-source-archive.sh "$RUNNER_TEMP/build/linux" "$AURORA_BASE" . "$GITHUB_SHA" "$RUNNER_TEMP/out/config-daily" \
+            "$RUNNER_TEMP/out/linux-${AURORA_BASE::8}-wallace-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}.tar.zst"
+
+      - name: Release Image, DTBs and source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/out"
-          sha256sum Image-daily *.dtb config-daily >SHA256SUMS
+          sha256sum Image-daily *.dtb config-daily linux-*.tar.zst >SHA256SUMS
           tag="linux-7.3-daily-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Wallace 7.3 daily kernel (${GITHUB_SHA::7})" \
-            --notes "Kernel only, no distro included. Aurora Linux \`${AURORA_BASE::8}\` + \`patches/linux-wallace-7.3\`, \`AURORA_PROFILE=daily\` ([build log](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})). Experimental: not a boot object, not preflighted, and without the \`v7.3.3\` merge the lab's daily carries." \
-            Image-daily *.dtb config-daily SHA256SUMS
+            --notes "Kernel only, no distro included. Aurora Linux \`${AURORA_BASE::8}\` + \`patches/linux-wallace-7.3\`, \`AURORA_PROFILE=daily\` ([build log](https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})). Experimental: not a boot object, not preflighted, and without the newer changes that our own Mac runs. The \`linux-*.tar.zst\` is the complete source of this kernel (GPL-2.0)." \
+            Image-daily *.dtb config-daily linux-*.tar.zst SHA256SUMS

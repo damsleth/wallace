@@ -9,7 +9,7 @@ pkgbase=mesa
 pkgname=(mesa vulkan-aurora)
 _commit=39a87856c31fff4844dc1265901514b4f02d2c23  # aurora-silicon/mesa aurora-wip, 2026-12-17 (pairs with aurora-edge-20261217-1238)
 pkgver=27.0.0_devel.20261217.g39a87856
-pkgrel=1
+pkgrel=2
 epoch=1
 pkgdesc="Open-source OpenGL drivers (aurora-silicon/mesa with Apple G16S support, Wallace build)"
 url="https://github.com/aurora-silicon/mesa"
@@ -47,7 +47,7 @@ build() {
     -D microsoft-clc=disabled
     -D power8=disabled
     -D gallium-rusticl=false
-    -D gles1=disabled
+    -D gles1=enabled   # nobody draws with it, but GTK 4 asks EGL for a config without naming an API, and that means GLES 1: without it GTK has no OpenGL
     -D html-docs=disabled
     -D libunwind=disabled
     -D platforms=x11,wayland

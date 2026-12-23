@@ -1,0 +1,281 @@
+#!/bin/bash
+# wallace-snapshot: before an update, keep the system as it is, ready to start from the boot menu.
+#
+#   wallace-snapshot take       copy the system, once for each update; stops the update when that is not possible (pacman hook, before
+#                               any change)
+#   wallace-snapshot menu       finish the menu after aurora-limine-update wrote it (pacman, mkinitcpio hooks): no editor, our names
+#                               and colours, the copies, and last the rescue entry
+#   wallace-snapshot finished   the update is complete (pacman hook, the last one)
+#   wallace-snapshot resume     after an update that was cut off: get ready to do all of it again (wallace update)
+#   wallace-snapshot rollback   make the copy this system was started from the normal system (wallace rollback)
+#
+# /boot and the EFI partition are not in btrfs, so each copy has its own UKI, the file with kernel and initramfs:
+#   /.snapshots/<n>                     the root, writable
+#   <ESP>/Wallace/snapshots/<n>/        linux.efi, and entry.conf: its lines in limine.conf
+# Without all three it is not a copy: it is not in the menu, and the next "take" removes the rest.
+# /home, /var/log and the package cache are subvolumes of their own: in no copy, and not touched here.
+#
+# shortcut: only the kernel that starts by itself is kept; do the same for each one when Wallace ships two.
+# shortcut: Stage 2 (device trees) is not rolled back. Compare /usr/lib/modules/*/dtb-abi when Aurora makes a second generation.
+set -euo pipefail
+export LC_ALL=C
+umask 077
+ESP=/boot/efi KEEP=3 MARGIN=$((32 << 20))   # MARGIN: a new initramfs may be larger than the last
+SNAP=/.snapshots; COPIES=$ESP/Wallace/snapshots; CONF=$ESP/limine.conf
+UPDATING=$SNAP/updating                     # "<copy>" from "take" until "finished"; still there after a restart: the update was cut off
+RESUMED=/run/wallace-resumed
+JOURNAL=$SNAP/rollback                      # "<copy> <number for the old root> <id of the old root>" while a rollback runs
+TOP=/run/wallace-top DONE=/run/wallace-rollback-done
+stop() { echo "wallace-snapshot: STOP: $*" >&2; exit 1; }
+
+own_partitions() {  # it writes to this system's root, /boot and EFI partition, and to nothing else on the Mac's disk
+    local disk dir fs type dev
+    disk_of() { lsblk -snlpo NAME,TYPE "$1" | awk '$2 == "disk" {print $1}'; }
+    disk=$(disk_of "$(findmnt -nvo SOURCE /)"); [ -n "$disk" ] || stop "cannot tell which disk / is on"
+    while read -r dir fs type; do
+        dev=$(findmnt -nvo SOURCE --mountpoint "$dir" | tail -1) || true; [ -n "$dev" ] || stop "$dir is not mounted"
+        [[ $(lsblk -dnro FSTYPE,PARTTYPE "$dev" 2>/dev/null) =~ ^$fs\ ($type)$ ]] && [ "$(disk_of "$dev")" = "$disk" ] ||
+            stop "$dev, mounted at $dir, is not this system's own partition. Nothing was changed."
+    done <<< "/boot ext4 bc13c2ff-59e6-4262-a352-b275fd6f7172|0fc63daf-8483-4772-8e79-3d69d8477de4
+$ESP vfat c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+}
+complete() { [ -d "$SNAP/$1" ] && [ -s "$COPIES/$1/linux.efi" ] && [ -s "$COPIES/$1/entry.conf" ]; }
+numbers() { ls "$1" 2>/dev/null | grep -xE '[0-9]+' | sort -n || true; }
+copies() { local n; for n in $(numbers "$COPIES"); do ! complete "$n" || echo "$n"; done; }
+next() { echo $(($({ numbers "$COPIES"; numbers "$SNAP"; echo 0; } | sort -n | tail -1) + 1)); }
+section() { objcopy -O binary --only-section="$2" "$1" "$T/out" && tr -d '\0' < "$T/out"; }
+default_uki() {
+    local p; p=$(sed -n 's|^ *path: boot():\(/Aurora/limine/[^/]*/linux\.efi\)$|\1|p' "$CONF" | head -1)
+    [ -n "$p" ] || stop "$CONF names no kernel file of Aurora's"; echo "$ESP$p"
+}
+fits_modules() {  # <uki> [<root>]: byte for byte the kernel these modules came with
+    local r; r=$(section "$1" .uname) && [ -n "$r" ] && objcopy -O binary --only-section=.linux "$1" "$T/linux" &&
+        cmp -s "$T/linux" "${2:-}/usr/lib/modules/$r/vmlinuz"
+}
+# On FAT the next file to be written takes the free space of a removed one to disk before the removal itself. If the power goes
+# between the two, the directory is damaged and Linux makes the partition read-only. So: sync -f after every removal.
+put() { cp "$1" "$2.new" && sync "$2.new" && cmp "$1" "$2.new" && mv -f "$2.new" "$2" && sync -f "$2"; }
+entry() {  # <n> <what it is>: written last, it makes <n> a copy
+    local line; line=$(section "$COPIES/$1/linux.efi" .cmdline)
+    line=$(sed -E "s#( rootflags=([^ ]*,)?subvol=)/?[^ ,]+#\1snapshots/$1#" <<< " $line")
+    [[ $line == *"subvol=snapshots/$1"* ]] || stop "the kernel's command line names no subvolume: $line"
+    # A command line in the menu replaces the one inside the UKI (systemd-stub, without Secure Boot).
+    printf '/Wallace, %s\n  protocol: efi\n  path: boot():/Wallace/snapshots/%s/linux.efi\n  cmdline:%s\n' "$2" "$1" "$line" > "$T/entry"
+    put "$T/entry" "$COPIES/$1/entry.conf"
+}
+
+rescue() {  # the first entry again, to a text console with a login: for when the desktop does not start
+    local line; line=$(/usr/lib/aurora/aurora-limine-cmdline)
+    printf '\n/Rescue\n'
+    awk '/^\// {n++} n == 1 && /^ +(protocol|path|module_path):/' "$CONF"
+    # A command line in the menu replaces the one inside the UKI, as in entry().
+    echo "  cmdline: $line plymouth.enable=0 systemd.unit=multi-user.target"
+}
+# Limine's own title is behind the camera, 74 pixels high: the margin moves everything below it. The colours: branding/themes/dark.sh.
+LOOK='editor_enabled: no
+interface_branding: Wallace
+interface_branding_colour: 39c5b4
+interface_help_colour: a3968a
+interface_help_colour_bright: f7e8d1
+term_background: 14110e
+term_foreground: d9cbb7
+term_foreground_bright: f7e8d1
+term_margin: 96'
+names() {  # aurora-limine-update's entries: "Wallace" for our kernel, another one with its name. A kernel that has a UKI needs no second
+           # entry: that one starts the same kernel outside the memory where all processors may run.
+    awk 'BEGIN { RS = ""; ORS = "\n\n" }
+        /\n  path: boot\(\):\/Aurora\/limine\/[^\n]*\/linux\.efi/ { uki = 1 }
+        uki && /\n  protocol: linux\n/ { next }
+        { print }' | sed -E 's#^/.* \(linux-wallace(, UKI)?\)$#/Wallace#; s#^/.* \(([^ ]+), UKI\)$#/Wallace (\1)#'
+}
+menu() {  # [done]: the rollback is complete, although its note is still there. [none]: without the copies
+    local n i
+    { sed -E -e '/^# wallace-snapshot: begin$/,/^# wallace-snapshot: end$/d' -e '/^(editor_enabled|interface_[a-z_]+|term_[a-z_]+):/d' \
+          -e "s/^timeout:.*/&\n${LOOK//$'\n'/\\n}/" "$CONF" | names
+      echo '# wallace-snapshot: begin'
+      [ "${1:-}" = none ] || for n in $(copies | sort -rn); do echo; cat "$COPIES/$n/entry.conf"; done
+      rescue
+      echo '# wallace-snapshot: end'; } > "$T/conf"
+    grep -qx 'editor_enabled: no' "$T/conf" || stop "$CONF has no timeout line, so the menu's editor stays on"
+    if [ -e "$JOURNAL" ] && [ -z "${1:-}" ]; then   # while the normal system is taken apart, the copy starts by itself
+        read -r n _ < "$JOURNAL"
+        i=$(awk -v p="path: boot():/Wallace/snapshots/$n/linux.efi" '/^\// {i++} index($0, p) {print i; exit}' "$T/conf")
+        [ -n "$i" ] || stop "copy $n is not in the menu"
+        sed -i "s/^default_entry:.*/default_entry: $i/" "$T/conf"; grep -qx "default_entry: $i" "$T/conf"
+    fi
+    cmp -s "$T/conf" "$CONF" || put "$T/conf" "$CONF"
+}
+
+remove() {  # <n>: out of the menu first, its files last
+    local n=${1:?} d
+    d=${COPIES:?}/$n
+    [ ! -e "$d/entry.conf" ] || mv "$d/entry.conf" "$d/entry.old"
+    menu
+    if [ -d "${SNAP:?}/${n:?}" ]; then
+        # systemd's own subvolumes, when empty
+        rmdir "${SNAP:?}/${n:?}/var/lib/machines" "${SNAP:?}/${n:?}/var/lib/portables" 2>/dev/null || true
+        btrfs -q subvolume delete "${SNAP:?}/${n:?}" || echo "wallace-snapshot: $SNAP/$n stays: it has subvolumes in it. Delete it by hand." >&2
+    fi
+    rm -rf "${COPIES:?}/${n:?}"; sync -f "$COPIES"   # see put
+}
+make_room() {  # <copies to keep> <bytes needed> [<copy that must stay>]: removes nothing unless it is enough
+    local n old free
+    for n in $(numbers "$COPIES"); do complete "$n" || remove "$n"; done
+    old=$(copies | grep -vx "${3:-none}" | head -n "-$1" || true)
+    free=$(df -B1 --output=avail "$ESP" | tail -1)
+    for n in $old; do free=$((free + $(stat -c %s "$COPIES/$n/linux.efi"))); done
+    [ "$free" -ge "$2" ] || stop "the EFI partition has room for $((free >> 20)) MB and this needs $(($2 >> 20)) MB. Nothing was changed. What is on it: sudo du -h $ESP"
+    for n in $old; do remove "$n"; done
+}
+copy_root() {  # <n>: this running root, without what only the running pacman needs
+    [ ! -e $SNAP/new ] || btrfs -q subvolume delete $SNAP/new
+    btrfs -q subvolume snapshot / $SNAP/new
+    # Lists newer than the copy's own mirror list would mix two versions; "pacman -Sy" fetches the right ones.
+    rm -rf "${SNAP:?}/new/var/lib/pacman/db.lck" "${SNAP:?}/new/var/lib/pacman/sync"
+    mv -T $SNAP/new "$SNAP/$1"; sync -f $SNAP
+}
+
+# One update can be several pacman runs (an all-on bundle). Its copy is the system before the first of them, and it gets one line.
+this_update() {  # prints the copy that was made in the last hour and since this start
+    local n made now; n=$(copies | tail -1); [ -n "$n" ] || return 1
+    made=$(date -d "$(btrfs subvolume show "$SNAP/$n" | sed -n 's/^[[:space:]]*Creation time:[[:space:]]*//p')" +%s); now=$(date +%s)
+    [ "$made" -ge "$(sed -n 's/^btime //p' /proc/stat)" ] && [ "$made" -le "$now" ] && [ $((now - made)) -lt 3600 ] && echo "$n"
+}
+
+take() {
+    local n uki
+    [ "$(findmnt -no FSROOT /)" = /root ] ||
+        stop 'this is an older copy, started from the boot menu. To keep it: "wallace rollback". Else restart, and update then.'
+    if [ -e "$JOURNAL" ]; then
+        read -r _ _ n < "$JOURNAL"
+        [ "$n" = "$(btrfs inspect-internal rootid /)" ] || stop 'a rollback did not finish. Run "wallace rollback" again.'
+        rm "$JOURNAL"   # it had not begun to change this system
+    fi
+    if cut_off; then   # a copy of what is here now would be a copy of half an update
+        [ -e $RESUMED ] || stop 'the last update did not finish. Run "wallace update": it does all of it again.'
+        echo "The copy from before the update that was cut off stays."; return
+    fi
+    uki=$(default_uki); [ -s "$uki" ] || stop "$uki is missing"
+    fits_modules "$uki" || stop "the kernel that starts, $(section "$uki" .uname), is not the one that is installed. Was an update interrupted? Restart, choose the newest \"before the update\" in the boot menu, and run \"wallace rollback\" there."
+    # Room for this copy, and for the new kernel beside the old one: without it the update would end in such a mismatch.
+    if n=$(this_update); then make_room $((KEEP - 1)) $(($(stat -c %s "$uki") + MARGIN)) "$n"
+    else
+        make_room $((KEEP - 1)) $((2 * $(stat -c %s "$uki") + MARGIN))
+        n=$(next)
+        install -d "$COPIES/$n"; put "$uki" "$COPIES/$n/linux.efi"
+        copy_root "$n"
+        entry "$n" "before the update of $(date '+%Y-%m-%d %H:%M')"
+        menu
+    fi
+    echo "$n" > "$T/updating"; put "$T/updating" "$UPDATING"
+    echo "This system is kept as \"$(sed -n '1s|^/||p' "$COPIES/$n/entry.conf")\" in the boot menu."
+}
+
+cut_off() { [ -e "$UPDATING" ] && complete "$(cat "$UPDATING")"; }
+finished() { rm -f "$UPDATING" $RESUMED; }
+
+# pacman writes a package's files first and its entry in the package list after them. Cut off in between, the list has half an
+# entry, and pacman refuses everything from then on. So each package that the update had changed gets its entry from the copy
+# again: for pacman it is the old version, and it does the same update once more. What the owner installed since then stays.
+resume() {
+    local e name old new=/var/lib/pacman/local
+    [ "$(findmnt -no FSROOT /)" = /root ] && cut_off || return 0
+    old=$SNAP/$(cat "$UPDATING")/var/lib/pacman/local
+    local -A had=()
+    whole() { [ -s "$1/desc" ] && [ -s "$1/files" ]; }
+    for e in "$old"/*-*-*; do e=${e##*/}; had[${e%-*-*}]=$e; done
+    for e in "$new"/*-*-*; do
+        e=${e##*/}; name=${e%-*-*}
+        if [ "${had[$name]:-$e}" != "$e" ] || ! whole "$new/$e"; then rm -rf "${new:?}/${e:?}"; fi
+    done
+    for name in "${!had[@]}"; do [ -d "$new/${had[$name]}" ] || cp -a "$old/${had[$name]}" "$new/"; done
+    touch $RESUMED
+    echo "The last update was cut off while it changed programs. This one does all of it again."
+}
+
+# update-aura records its trials of a new Stage 2 in the root, but they lie on the EFI partition, which a rollback leaves alone.
+# A trial without its record is never made permanent, and aurora-stage2-commit fails at every start.
+records() {  # <from this root> <to this root>
+    local d=/var/lib/aurora-stage2/attempts
+    [ ! -d "$1$d" ] || { mkdir -p "$2$d"; cp -a "$1$d/." "$2$d/"; sync -f "$2$d"; }
+}
+loader() {  # the device trees of the system that is back
+    local failed=
+    exec 9>&-   # update-aura may make an initramfs, whose hook runs this script
+    ! command -v update-aura >/dev/null || update-aura || failed=1
+    records "" $TOP/root
+    [ -z "$failed" ] || stop 'the older system is back, but update-aura failed (above): the loader keeps the newer device trees. Run "wallace rollback" again. If it fails again, restart: older kernels start with them too.'
+    echo loader > $DONE
+}
+
+rollback() {
+    local here dev n m id uki r k os
+    here=$(findmnt -no FSROOT /); dev=$(findmnt -nvo SOURCE /)
+    install -d -m 700 $TOP; mount -o subvolid=5 "$dev" $TOP
+    if [ -e $DONE ]; then [ -s $DONE ] || loader; echo "The rollback is done. Restart now."; return; fi
+    if [ -e "$JOURNAL" ]; then
+        read -r n m id < "$JOURNAL"
+        case $here in
+        "/snapshots/$n") ;;
+        /root) [ "$id" != "$(btrfs inspect-internal rootid /)" ] || { rm "$JOURNAL"; menu; here=normal; } ;;
+        *) stop "a rollback to another copy did not finish. Restart, let the menu choose, and run it there." ;;
+        esac
+    else
+        case $here in /snapshots/*) n=${here#/snapshots/} ;; *) here=normal ;; esac
+    fi
+    [ "$here" != normal ] || stop 'this is the normal system. Restart, choose "before the update" in the boot menu, look around, and run this there.'
+    complete "$n" && fits_modules "$COPIES/$n/linux.efi" || stop "copy $n and its kernel do not belong together. Nothing was changed."
+    if [ ! -e "$JOURNAL" ]; then
+        make_room $((KEEP - 2)) $(($(stat -c %s "$COPIES/$n/linux.efi") + MARGIN)) "$n"
+        m=$(next); id=$(btrfs inspect-internal rootid $TOP/root)
+        echo "$n $m $id" > "$T/journal"; put "$T/journal" "$JOURNAL"
+    fi
+    menu   # from here on a restart comes back to this copy, until the last step
+
+    # The old root becomes copy <m>, in one step: there is never no "root".
+    if [ "$id" = "$(btrfs inspect-internal rootid $TOP/root)" ]; then
+        [ ! -e "${SNAP:?}/${m:?}" ] || btrfs -q subvolume delete "${SNAP:?}/${m:?}"   # from an interrupted try, a copy of this one
+        records $TOP/root ""
+        copy_root "$m"
+        mv --exchange -T $TOP/root "$TOP/snapshots/$m"; sync -f $SNAP
+    fi
+    # Its kernel file goes with it. Copied and only then removed, not renamed: FAT can lose both names of a file.
+    if ! complete "$m"; then
+        uki=$(default_uki); install -d "$COPIES/$m"
+        if [ ! -s "$COPIES/$m/linux.efi" ] && [ -s "$uki" ]; then put "$uki" "$COPIES/$m/linux.efi"; fi
+        rm -f "${uki:?}"; sync -f "$COPIES"
+        # Cut off in an update, it has a kernel without modules: not for the menu, and the next "take" removes it.
+        ! fits_modules "$COPIES/$m/linux.efi" "$SNAP/$m" || entry "$m" "before the rollback of $(date '+%Y-%m-%d %H:%M')"
+    fi
+    # /boot from the UKI that is known to start; aurora-limine-update makes the normal UKI and menu out of it.
+    r=$(section "$COPIES/$n/linux.efi" .uname); k=$(cat "/usr/lib/modules/$r/pkgbase")
+    objcopy -O binary --only-section=.linux "$COPIES/$n/linux.efi" "$T/linux"; put "$T/linux" "/boot/vmlinuz-$k"
+    objcopy -O binary --only-section=.initrd "$COPIES/$n/linux.efi" "$T/initrd"; put "$T/initrd" "/boot/initramfs-$k.img"
+    /usr/lib/aurora/aurora-limine-update
+    fits_modules "$(default_uki)" || stop "the new kernel file is wrong. This copy still starts by itself; run this again."
+    menu done; rm -f "$UPDATING"; rm "$JOURNAL"; sync -f $SNAP   # the note last: until then "wallace rollback" can be run again
+    touch $DONE
+    loader
+    if complete "$m"; then os="stays in $SNAP/$m, and in the boot menu as \"$(sed -n '1s|^/||p' "$COPIES/$m/entry.conf")\"."
+    else os='was cut off in an update. It is not in the boot menu, and the next update removes it.'; fi
+    echo "Done. Restart now. /home is as it was. The system you leave $os"
+}
+
+case ${1:-} in take | menu | finished | resume | rollback) ;; *) sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || stop "run it as root"
+T=$(mktemp -d); trap 'rm -rf "${T:?}"' EXIT
+# Before anything that may stop: no menu has the editor on, and the rescue entry does not depend on the copies.
+if [ "$1" = menu ] && [ -s $CONF ] && ! grep -qx 'editor_enabled: no' $CONF; then menu none; fi
+# Not a Wallace disk (an older root image), or an image that is being built: nothing to keep.
+if [ "$(findmnt -no FSTYPE /)" != btrfs ] || [ ! -d /run/systemd/system ]; then
+    [ "$1" != rollback ] || stop "this system has no snapshots"
+    exit 0
+fi
+mountpoint -q $SNAP || stop "$SNAP is not mounted"
+own_partitions
+[ -s $CONF ] || stop "$CONF is missing"
+chmod 700 $SNAP   # old setuid programs are in there
+exec 9> /run/wallace-snapshot.lock; flock 9
+# $TOP is the whole disk: unmount it, never delete in it.
+trap 'if mountpoint -q $TOP; then umount $TOP; fi; rm -rf "${T:?}"' EXIT
+"$1"

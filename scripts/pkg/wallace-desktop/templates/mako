@@ -1,0 +1,11 @@
+# Wallace Linux: the theme's colours for notifications, read by /etc/xdg/wallace/mako/config.
+background-color=@surface@f2
+text-color=@fg@
+border-color=@ring@
+progress-color=over @sel_bg@
+
+[urgency=low]
+border-color=@muted@
+
+[urgency=critical]
+border-color=@urgent@

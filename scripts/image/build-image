@@ -1,0 +1,495 @@
+#!/bin/bash
+# build-image: make a Wallace (or stock Aurora) root image in the shared disk layout and finalize it for the installer.
+#
+#   build-image public|cj|arch-minimal <testing-* tag of alarm-aurora> [testing|stable]
+#     WORK=<dir>          downloads and output; 30 GB free (arch-minimal: 15), on a filesystem that can punch holes. Not the repo.
+#     WALLACE_REPO=<dir>  public, cj: output of scripts/pkg/wallace-repo.sh with IMAGE=1, with linux-wallace in it
+#     CJ_OVERLAY=<dir>    cj only: your own files, copied over the root before the initramfs is made. "cj" is "public" plus these
+#     TEST_KEY=1          public, cj: accept a wallace-keyring with another key than keys/wallace.gpg. The output
+#                         gets a file TEST-KEY: not for release, because such an image never accepts a real update.
+#
+# Runs as root in a privileged AArch64 container; README.md has the command. Output:
+# $WORK/out/<profile>-installer/ (esp/, boot.img, root.img, image.json) and <profile>-filesystems.tar.zst.
+# A public image that leak-check.py does not pass is deleted.
+#
+# Vendored from alarm-aurora's scripts/build-image at eb07a3dc (MIT, LICENSE.alarm-aurora); README.md says what differs.
+set -euo pipefail
+trap 'status=$?; echo "Aurora image failed ($status) at line $LINENO: $BASH_COMMAND" >&2; exit "$status"' ERR
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$here/testlib.sh"
+# An image serves every Mac, whichever one builds it.
+export AURORA_DEVICE_TREE_COMPATIBLE=/nonexistent
+profile=${1:?public, cj or arch-minimal required}
+tag=${2:?immutable signed Aurora testing snapshot required}
+# The update channel the installed system follows afterwards.
+channel=${3:-testing}
+[[ $profile =~ ^(public|cj|arch-minimal)$ && $tag =~ ^testing-[A-Za-z0-9._-]+$ && $channel =~ ^(testing|stable)$ ]]
+wallace=true
+[[ $profile != arch-minimal ]] || wallace=false
+[[ $(id -u) == 0 && $(uname -m) == aarch64 ]]
+work=$(realpath "${WORK:?directory for downloads and output}")
+[[ $work/ != "$(realpath "$here/../..")"/* ]] || { echo 'WORK must be outside the repository' >&2; exit 1; }
+if $wallace; then
+  repo=$(realpath "${WALLACE_REPO:?output of scripts/pkg/wallace-repo.sh}")
+  (cd "$repo" && sha256sum --quiet -c SHA256SUMS && [[ -f wallace.db ]])
+  # Every installed system trusts this key for its updates.
+  key=$here/../../keys/wallace.gpg
+  if [[ -s $key ]] && bsdtar -xOf "$repo"/wallace-keyring-*.pkg.tar.* usr/share/pacman/keyrings/wallace.gpg | cmp -s - "$key"; then TEST_KEY=
+  elif [[ -z ${TEST_KEY:-} ]]; then
+    echo 'STOP: wallace-keyring does not hold the release key of keys/wallace.gpg, which' >&2
+    echo 'scripts/wallace-keys.sh create makes. For a test image, never for a release: TEST_KEY=1' >&2
+    exit 1
+  fi
+fi
+if [[ $profile == cj ]]; then [[ -d ${CJ_OVERLAY:?directory with the private files} ]]; else [[ -z ${CJ_OVERLAY:-} ]]; fi
+if [[ $profile == public ]]; then
+  # Before an hour of building: the check itself works, and the private deny file is there (exit 2 without it).
+  python3 "$here/leak-check.py" --self-check
+  python3 "$here/leak-check.py" "$here/base.json" >/dev/null || [[ $? == 1 ]]
+fi
+# The finalizer the aurora-firstboot package was built from, with Wallace's profile names (finalize-image.patch).
+finalizer=$(mktemp -d)
+platform=3ef4cd0df1703c17966f24f92a19431f85c492e9
+curl -fsSL --retry 3 -o "$finalizer/source.tar.gz" "https://codeload.github.com/aurora-silicon/aurora-platform/tar.gz/$platform"
+echo "e2bbbcc308991b922ee8e2f022c1be03e7b745a1a2557156cbcdedeab3c7bbff  $finalizer/source.tar.gz" | sha256sum -c -
+tar -xzf "$finalizer/source.tar.gz" -C "$finalizer" --strip-components=1
+patch -d "$finalizer" -p1 < "$here/finalize-image.patch"
+python3 "$here/fetch-base.py" "$work/base"
+output=$work/out/$profile installer=$work/out/$profile-installer
+[[ ! -e $output && ! -e $installer ]]
+mkdir -p "$output"
+image=$output/aurora.raw
+size=6G esp=131072 # 512 MiB in 4096-byte sectors
+if $wallace; then size=16G esp=262144; fi # room for an older kernel beside the current one
+truncate -s "$size" "$image"
+printf 'label: gpt\nsector-size: 4096\n\nstart=2048,size=%s,type=U\nsize=262144,type=BC13C2FF-59E6-4262-A352-B275FD6F7172\ntype=B921B045-1DF0-41C3-AF44-4C6F280D3FAE\n' "$esp" | sfdisk --sector-size 4096 "$image"
+loop=''; loop_lock=''; mountroot=$(mktemp -d)
+cleanup() {
+  local status=$? clean=1
+  trap - EXIT
+  if [[ -x $mountroot/usr/bin/gpgconf && -d $mountroot/etc/pacman.d/gnupg ]]; then
+    python3 "$here/stop-image-key-agents.py" "$mountroot" || true
+  fi
+  if (( status != 0 )); then python3 "$here/diagnose-image-mounts.py" /tmp; fi
+  for path in dev proc sys run boot/efi boot ''; do
+    if mountpoint -q "$mountroot${path:+/$path}"; then umount -R "$mountroot${path:+/$path}" || clean=0; fi
+  done
+  [[ -z $loop_lock ]] || exec {loop_lock}<&-
+  if (( clean )); then
+    [[ -z $loop ]] || losetup -d "$loop"
+    rmdir "$mountroot"
+  else echo "Image mounts remain at $mountroot" >&2; status=1; fi
+  exit "$status"
+}
+trap cleanup EXIT
+loop=$(losetup --find --show --partscan --sector-size 4096 "$image")
+# When a writer closes the whole loop device (losetup here), udev's watch has
+# the kernel re-read its partition table, which removes and re-adds the
+# partition nodes, possibly under mkfs. udev skips that re-read while another
+# process holds a BSD lock on the whole disk
+# (https://systemd.io/BLOCK_DEVICE_LOCKING/), and it holds that lock itself
+# while it re-reads, so once this lock is taken the nodes stay put. Hold it
+# until the new filesystems are mounted; a mounted partition makes the kernel
+# refuse a re-read.
+exec {loop_lock}<"$loop"
+flock -x -w 60 "$loop_lock"
+# --partscan reads the partition table before losetup returns, and the kernel
+# creates each partition's node in devtmpfs as it adds the partition. Nothing
+# here reads udev's database or /dev/disk links, so there is no udev event to
+# wait for; only check that the partitions are there.
+for partition in "${loop}p"{1..3}; do
+  [[ -b $partition ]] || { echo "losetup --partscan left no $partition" >&2; exit 1; }
+done
+mkfs.vfat -F32 -n AURORA_EFI "${loop}p1"
+mkfs.ext4 -F -L AURORA_BOOT "${loop}p2"
+mkfs.btrfs -f -L AURORA_ROOT -s 4096 -n 16384 "${loop}p3"
+mount "${loop}p3" "$mountroot"
+btrfs subvolume create "$mountroot/root"
+btrfs subvolume create "$mountroot/home"
+# Snapshots of root leave these out. Subvolume and mount point; the first boot looks only for root and home.
+subvolumes=()
+if $wallace; then subvolumes=(snapshots:.snapshots log:var/log pkg:var/cache/pacman/pkg); fi
+for pair in "${subvolumes[@]}"; do btrfs subvolume create "$mountroot/${pair%%:*}"; done
+umount "$mountroot"
+mount -o subvol=root,compress=zstd:1 "${loop}p3" "$mountroot"
+for pair in "${subvolumes[@]}"; do
+  mkdir -p "$mountroot/${pair#*:}"
+  mount -o "subvol=${pair%%:*},compress=zstd:1" "${loop}p3" "$mountroot/${pair#*:}"
+done
+bsdtar --exclude='dev/*' -xpf "$work/base/ArchLinuxARM-aarch64.tar.gz" -C "$mountroot"
+# The base's own kernel, which would stay under the mount point of /boot: 180 MB that no package owns.
+find "$mountroot/boot" -mindepth 1 -delete
+mkdir -p "$mountroot"/{dev,proc,sys,run,boot/efi}
+mount "${loop}p2" "$mountroot/boot"
+mkdir -p "$mountroot/boot/efi"
+mount "${loop}p1" "$mountroot/boot/efi"
+exec {loop_lock}<&-; loop_lock=''
+mount --rbind /dev "$mountroot/dev"
+mount --make-rslave "$mountroot/dev"
+mount -t proc proc "$mountroot/proc"
+mount --rbind /sys "$mountroot/sys"
+mount --make-rslave "$mountroot/sys"
+mount -t tmpfs tmpfs "$mountroot/run"
+cp --remove-destination -L /etc/resolv.conf "$mountroot/etc/resolv.conf"
+cp "$here/keys/asahi-alarm.gpg" "$here/keys/aurora-alarm.asc" "$mountroot/tmp/"
+# A new local build master key authenticates the pinned public repository keys.
+chroot "$mountroot" pacman-key --init
+chroot "$mountroot" pacman-key --populate archlinuxarm
+chroot "$mountroot" pacman-key --add /tmp/asahi-alarm.gpg
+chroot "$mountroot" pacman-key --lsign-key 12CE6799A94A3F1B5DDFFE88F576553597FB8FEB
+chroot "$mountroot" pacman-key --add /tmp/aurora-alarm.asc
+chroot "$mountroot" pacman-key --lsign-key "$(cat "$here/keys/fingerprint.txt")"
+# Aurora's immutable release goes ahead of [core], and Wallace's own packages ahead of that. [wallace] is a directory on
+# the build machine, checked against its SHA256SUMS above and removed from pacman.conf at the end.
+releases=https://github.com/aurora-silicon/alarm-aurora/releases/download
+python3 - "$mountroot/etc/pacman.conf" "$releases/$tag" "$wallace" <<'PY'
+from pathlib import Path
+import sys
+p, server, wallace = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == 'true'
+text = p.read_text()
+sections = f'[aurora]\nSigLevel = Required DatabaseRequired\nServer = {server}\n\n'
+sections += '[asahi-alarm]\nServer = https://github.com/asahi-alarm/asahi-alarm/releases/download/$arch\n\n'
+if wallace:
+    sections = '[wallace]\nSigLevel = Optional TrustAll\nServer = file:///run/wallace-repo\n\n' + sections
+    # It offers a macOS beta to the owner at login. Stays in pacman.conf, so updates leave it out too.
+    text = text.replace('[options]\n', '[options]\nNoExtract = etc/profile.d/aurora-upgrade-offer.sh\n', 1)
+at = text.index('[core]')
+p.write_text(text[:at] + sections + text[at:])
+PY
+if $wallace; then
+  mkdir "$mountroot/run/wallace-repo"
+  mount --bind -o ro "$repo" "$mountroot/run/wallace-repo"
+fi
+packages=(base sudo bash python btrfs-progs dosfstools cryptsetup networkmanager-aurora bluez bluez-utils wireless-regdb linux-firmware
+  asahi-alarm-keyring aurora-keyring linux-aurora aurora-userpages aurora-boot aurora-firstboot aurora-sep libfprint-aurora aurora-firmware aura uboot-aurora
+  avd-fw libva-v4l2-request-avd upower-aurora mesa-aurora vulkan-aurora mesa-aurora-fex-guest aurora-flatpak-gl aurora-system-fixes aurora-logos
+  aurora-audio alsa-utils-aurora alsa-ucm-conf-aurora aurora-bless aurora-nvram aurora-btsync aurora-wifisync aurora-panel-nits aurora-camera-denoise aurora-kbd-light aurora-wifi-firmware lzfse aurora-fido aurora-sep-sk aurora-sep-luks tiny-dfr pipewire-pulse pipewire-alsa openssh bolt)
+if $wallace; then
+  # Wallace's desktop on Aurora's hardware support. Left out on purpose: the disk's key and FIDO in the Secure
+  # Enclave (aurora-sep-luks, aurora-sep-sk, aurora-fido), FEX, the Flatpak GL runtime, linux-firmware, tiny-dfr and aurora-logos. What
+  # aurora-boot, aurora-audio and update-aura depend on comes along, so two of its units are masked below.
+  packages=(base sudo bash python btrfs-progs dosfstools cryptsetup networkmanager-aurora bluez bluez-utils wireless-regdb
+    asahi-alarm-keyring aurora-keyring linux-wallace aurora-boot aurora-firstboot aurora-firmware aura uboot-aurora update-aura
+    avd-fw libva-v4l2-request-avd upower-aurora mesa-aurora vulkan-aurora aurora-system-fixes
+    aurora-sep aurora-audio speakerguardd-v2 alsa-utils-aurora alsa-ucm-conf-aurora aurora-camera-denoise aurora-kbd-light
+    aurora-wifi-firmware lzfse pipewire-pulse pipewire-alsa openssh bolt plymouth
+    aurora-power-budget power-profiles-daemon xdg-desktop-portal-gtk
+    wallace-release wallace-keyring wallace-branding wallace-desktop wallace-j614s wallace-media wallace-sleep)
+fi
+# GitHub release downloads sometimes stall, so only downloads are tried
+# again (finished packages stay cached). The package set is resolved once
+# first: -p prints the transaction without downloading anything and fails at
+# once on a missing package or an unresolvable dependency, which no retry can
+# fix. The install then runs once, from the cache: a conflict or scriptlet
+# failure fails the build at once.
+attempt=1
+until chroot "$mountroot" pacman -Sy; do
+  (( attempt++ < 3 ))
+  sleep 30
+done
+chroot "$mountroot" pacman -Sup --noconfirm --needed "${packages[@]}" >/dev/null
+attempt=1
+until chroot "$mountroot" pacman -Suw --noconfirm --needed "${packages[@]}"; do
+  (( attempt++ < 3 ))
+  sleep 30
+done
+# Files the base root has and no package owns; wallace-release brings its own, which pacman would refuse or put aside.
+if $wallace; then rm -f "$mountroot"/etc/{hostname,locale.conf,vconsole.conf,os-release}; fi
+chroot "$mountroot" pacman -Su --noconfirm --needed "${packages[@]}"
+# A fresh Arch root generates no locale, so sessions ran in the C locale and
+# GNOME's terminal refused to start. Generate a UTF-8 default; first-boot
+# setup may change the language afterwards.
+sed -i 's/^#\(en_US\.UTF-8 UTF-8\)/\1/' "$mountroot/etc/locale.gen"
+grep -q '^en_US\.UTF-8 UTF-8' "$mountroot/etc/locale.gen"
+chroot "$mountroot" locale-gen
+# wallace-release brings its own locale.conf.
+$wallace || printf 'LANG=en_US.UTF-8\n' > "$mountroot/etc/locale.conf"
+# The generic signed base contains its PC kernel; the installed image uses Aurora.
+if chroot "$mountroot" pacman -Q linux-aarch64 >/dev/null 2>&1; then
+  chroot "$mountroot" pacman -R --noconfirm linux-aarch64
+fi
+[[ ! -e $mountroot/etc/mkinitcpio.d/linux-aarch64.preset ]]
+# The base has every vendor's firmware too. A MacBook needs only what aurora-firmware takes from its own macOS.
+if $wallace; then chroot "$mountroot" pacman -Rs --noconfirm linux-firmware; fi
+chroot "$mountroot" pacman -Q avd-fw libva-v4l2-request-avd upower-aurora openssh alsa-utils-aurora aurora-system-fixes
+if $wallace; then
+  installed "$mountroot" linux-wallace
+  for package in wallace-lab tuned linux-firmware xdg-desktop-portal-cosmic linux-aurora foot aurora-sep-luks aurora-sep-sk aurora-fido; do
+    refute installed "$mountroot" "$package"
+  done
+else
+  chroot "$mountroot" pacman -Q linux-aurora aurora-userpages aurora-flatpak-gl mesa-aurora-fex-guest
+fi
+# The camera filter is on for every user; its install script applies the
+# package's user preset.
+[[ -L $mountroot/etc/systemd/user/pipewire.service.wants/aurora-camera-denoise.service ]]
+# The keyboard backlight follows the light sensor; its install script applies
+# the package's system preset.
+[[ -L $mountroot/etc/systemd/system/multi-user.target.wants/aurora-kbd-light.service ]]
+# The Wi-Fi firmware follows the installed macOS; its install script applies
+# the package's system preset.
+[[ -L $mountroot/etc/systemd/system/multi-user.target.wants/aurora-wifi-firmware.service ]]
+# Fail the image if any graphics package has escaped the host Mesa version.
+mesa_version=$(chroot "$mountroot" pacman -Q mesa-aurora | awk '{print $2}')
+graphics=(vulkan-aurora)
+$wallace || graphics+=(mesa-aurora-fex-guest aurora-flatpak-gl)
+for package in "${graphics[@]}"; do
+  [[ $(chroot "$mountroot" pacman -Q "$package" | awk '{print $2}') == "$mesa_version" ]]
+done
+if ! $wallace; then
+  # The Touch ID security key is opt in: installed, never enabled by the image.
+  chroot "$mountroot" pacman -Q aurora-fido
+  [[ ! -e $mountroot/etc/systemd/system/multi-user.target.wants/aurora-fido.service ]]
+  for branch in 25.08 26.08; do
+    chroot "$mountroot" flatpak info --system "org.freedesktop.Platform.GL.aurora/aarch64/$branch"
+  done
+  # Check activation too. Installed refs alone do not affect app library lookup.
+  grep -Fxq 'LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib' \
+    "$mountroot/var/lib/flatpak/overrides/global"
+  grep -Fxq 'LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' \
+    "$mountroot/var/lib/flatpak/overrides/global"
+fi
+# Stock upower is gone; upower-aurora (which provides upower) replaced it.
+refute installed "$mountroot" upower
+chroot "$mountroot" userdel -r alarm
+# Not "usermod -L": that keeps the hash of the base root's well-known password behind the "!".
+chroot "$mountroot" usermod -p '!*' root
+rm -f "$mountroot"/etc/{passwd,shadow,group,gshadow,subuid,subgid}-
+rm -f "$mountroot/etc/ssh/"ssh_host_* "$mountroot/var/lib/systemd/random-seed"
+printf 'uninitialized\n' > "$mountroot/etc/machine-id"
+# The key that brltty makes when it is installed goes too:
+# aurora-install-keys makes it on each Mac at its first boot.
+rm -f "$mountroot/etc/brlapi.key"
+# An install's first boot applies every preset (enable-only, as Arch builds
+# systemd). Apply them here, so the image already has what they enable.
+chroot "$mountroot" systemctl preset-all --preset-mode=enable-only
+chroot "$mountroot" systemctl enable NetworkManager.service bluetooth.service aurora-peripherals.service aurora-alarm-keyring.service
+if $wallace; then
+  # wallace-audio-provision.service does what aurora-speaker-upgrade.service does, with its own checks.
+  # aurora-stub-finish writes to the macOS side. wallace_gates checks both.
+  chroot "$mountroot" systemctl disable aurora-speaker-upgrade.service aurora-stub-finish.service
+  chroot "$mountroot" systemctl mask aurora-speaker-upgrade.service aurora-stub-finish.service
+else
+  chroot "$mountroot" systemctl enable aurora-fex-mesa.service
+fi
+# asahi-scripts' generic first-boot rewrites fstab to its @/@home layout and
+# randomizes the ESP ID. Aurora seals both filesystem layout and EFI identity.
+chroot "$mountroot" systemctl mask first-boot.service
+chroot "$mountroot" systemctl disable systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+# OpenSSH is installed for owners who want remote login, but sshd stays off
+# until they enable it. The ALARM base root enables sshd.service, so turn it
+# off here; check-basics.py fails the image if any sshd unit is enabled.
+chroot "$mountroot" systemctl disable sshd.service
+chroot "$mountroot" systemctl enable systemd-resolved.service
+install -d -m 0755 "$mountroot/etc/NetworkManager/conf.d"
+printf '[main]\ndns=systemd-resolved\n' > "$mountroot/etc/NetworkManager/conf.d/20-aurora-dns.conf"
+ln -sfn /run/systemd/resolve/stub-resolv.conf "$mountroot/etc/resolv.conf"
+# aurora-firstboot's text wizard on tty1 makes the account and the disk password, then the login screen starts.
+if $wallace; then
+  chroot "$mountroot" systemctl enable greetd.service
+  chroot "$mountroot" systemctl set-default graphical.target
+else
+  chroot "$mountroot" systemctl set-default multi-user.target
+fi
+# Keep every UKI below the installer's 64 MiB ESP file limit even when
+# the package snapshot still ships aurora-boot with zstd -1.
+install -d -m 0755 "$mountroot/etc/mkinitcpio.conf.d"
+cat > "$mountroot/etc/mkinitcpio.conf.d/91-aurora-compression.conf" <<'EOF'
+COMPRESSION=zstd
+COMPRESSION_OPTIONS=(-12 -T2)
+EOF
+if $wallace; then
+  # The splash theme and hook are set before the initramfs is generated below.
+  chroot "$mountroot" plymouth-set-default-theme wallace
+  # The panel is 254 dpi, and Plymouth would draw at half the size when the display driver does not know the panel's millimetres.
+  printf 'DeviceScale=2\n' >> "$mountroot/etc/plymouth/plymouthd.conf"
+  # Read after aurora-boot's 90-aurora.conf, whose hook order it extends, so
+  # later changes to that order still reach installed desktops.
+  cat > "$mountroot/etc/mkinitcpio.conf.d/95-aurora-plymouth.conf" <<'EOF'
+# Aurora desktop images: Plymouth starts right after systemd, before
+# sd-encrypt; every other hook keeps the order from 90-aurora.conf.
+[[ ${HOOKS@a} == *a* ]] || read -r -a HOOKS <<< "$HOOKS"
+_aurora_hooks=()
+for _aurora_hook in "${HOOKS[@]}"; do
+  if [[ $_aurora_hook != plymouth ]]; then _aurora_hooks+=("$_aurora_hook"); fi
+  if [[ $_aurora_hook == systemd ]]; then _aurora_hooks+=(plymouth); fi
+done
+HOOKS=("${_aurora_hooks[@]}" wallace-image)
+unset _aurora_hook _aurora_hooks
+EOF
+  # Our kernel is larger than Aurora's, so its initramfs has to be smaller for the same 64 MiB.
+  sed -i 's/(-12 /(-19 /' "$mountroot/etc/mkinitcpio.conf.d/91-aurora-compression.conf"
+  install -d -m 0755 "$mountroot/etc/initcpio/install"
+  cat > "$mountroot/etc/initcpio/install/wallace-image" <<'EOF'
+#!/bin/bash
+# udev reads its hardware database (14 MB) again from the real root; nothing before that needs it.
+build() {
+  rm -f "$BUILDROOT/usr/lib/udev/hwdb.bin"
+  # The disk prompt: our name, a word after a wrong password, and as many tries as it takes. Aurora stops after three, in an emergency
+  # mode without a console. If Aurora writes this differently one day, its own stays. Not shorter: Plymouth 26 makes the line 125 % as wide
+  # as the screen, and does not draw text that is narrower than an eighth of it. "Unlock Wallace" was not there on the Mac's panel.
+  sed -i -e "s/'Unlock Aurora root:'/\"\${wrong:-}Type your password to unlock Wallace:\"/" -e "s/^  for attempt in 1 2 3; do$/  local wrong; while :; do/" \
+    -e "s/^    unset AURORA_RECOVERY_FORM$/&; wrong='Wrong password. '/" "$BUILDROOT/usr/lib/aurora/aurora-initrd-root"
+  # What the first start says while it encrypts, and what systemd calls this step when the splash is off (rescue). No path has the name.
+  sed -i '/\/Aurora/!s/Aurora/Wallace/g' "$BUILDROOT/usr/lib/aurora/aurora-initrd-root" "$BUILDROOT/usr/lib/systemd/system/aurora-initrd-root.service"
+}
+EOF
+fi
+root_uuid=$(blkid -s UUID -o value "${loop}p3")
+boot_uuid=$(blkid -s UUID -o value "${loop}p2")
+efi_uuid=$(blkid -s UUID -o value "${loop}p1")
+printf 'UUID=%s / btrfs subvol=root,compress=zstd:1 0 0\nUUID=%s /home btrfs subvol=home,compress=zstd:1 0 0\nUUID=%s /boot ext4 defaults 0 2\nUUID=%s /boot/efi vfat umask=0077 0 2\n' "$root_uuid" "$root_uuid" "$boot_uuid" "$efi_uuid" > "$mountroot/etc/fstab"
+for pair in "${subvolumes[@]}"; do
+  printf 'UUID=%s /%s btrfs subvol=%s,compress=zstd:1 0 0\n' "$root_uuid" "${pair#*:}" "${pair%%:*}" >> "$mountroot/etc/fstab"
+done
+printf '\nGRUB_CMDLINE_LINUX="rootflags=subvol=root"\n' >> "$mountroot/etc/default/grub"
+# Quiet by default: failures still reach the console, and systemd shows
+# status only when a unit fails or stalls. Desktop images boot to the splash.
+# The console is the display: when a device tree names a serial console,
+# Plymouth would otherwise draw its prompt as text there and on the screen.
+cmdline='quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto console=tty0'
+if $wallace; then
+  # Two drivers know this GPU since Aurora 7.3.0-beta3.1. Wallace runs drm/asahi, whose module is called aurora.
+  # An update does not change this line. A word that installed systems need too: wallace-release's 61-wallace-cmdline.cfg.
+  cmdline+=' splash aurora.g15_plus_support=1 drm_aurora.g15_plus_support=0'
+fi
+printf 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' "$cmdline" >> "$mountroot/etc/default/grub"
+if [[ $profile == cj ]]; then cp -r --preserve=mode,links "$CJ_OVERLAY/." "$mountroot/"; fi
+chroot "$mountroot" mkinitcpio -P
+install -d "$mountroot/boot/efi/Aurora/limine"
+printf 'native\n' > "$mountroot/boot/efi/Aurora/limine/state"
+chroot "$mountroot" /usr/lib/aurora/aurora-limine-update --no-clean
+# aurora-userpages' drop-in turns per-process 4K userspace pages on. Wallace does not install it.
+$wallace || grep -Eq '^\s*cmdline:.*\suser4k=on(\s|$)' "$mountroot/boot/efi/limine.conf"
+mkdir -p "$mountroot/boot/efi/m1n1"
+# In the C locale t6040-j616s-tether.dtb sorts before t6040-j616s.dtb, and aura
+# boots the last tree of a board, so the board's main tree has to come last.
+LC_ALL=C chroot "$mountroot" update-m1n1 /boot/efi/m1n1/boot.bin
+# The image gets boot-ctxr.bin only with an aura that has no monitor, the rule
+# update-m1n1 follows on an installed Mac. Look for the marker while the root is mounted.
+monitor_free=false
+if [[ -e $mountroot/usr/share/aura/monitor-free ]]; then monitor_free=true; fi
+# Wallace's installed systems follow one frozen, signed version of every package ("wallace update").
+if $wallace; then
+  # Each package's origin, for the snapshot: what is neither [core] nor [extra] must lie in its [wallace].
+  chroot "$mountroot" pacman -Sl | awk '/\[installed/ && !seen[$2]++ { print $1, $2, $3 }' | sort > "$output/origins.txt"
+  python3 - "$mountroot/etc/pacman.conf" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+text = p.read_text()
+section = '[{}]\nSigLevel = Required DatabaseRequired\nInclude = /etc/pacman.d/wallace-mirrorlist\n'
+p.write_text(text[:text.index('[wallace]')] + '\n'.join(map(section.format, ('wallace', 'wallace-core', 'wallace-extra', 'wallace-software'))))
+PY
+  # shellcheck disable=SC2016 # pacman's own variable
+  (. "$mountroot/etc/wallace/update.conf"; printf 'Server = %s/snap-%s-$repo\n' "$PACKAGES" "$(cat "$here/../../distro/VERSION")") > "$mountroot/etc/pacman.d/wallace-mirrorlist"
+  # "wallace status" shows it.
+  if [[ -n ${TEST_KEY:-} ]]; then echo 'Built with a throwaway update key: not for release.' > "$mountroot/etc/wallace/TEST-KEY"; fi
+  # The lists of the repositories it was built from.
+  find "$mountroot/var/lib/pacman/sync" -mindepth 1 -delete
+else
+# Initial assembly is pinned; subsequent installed-system updates use the signed rolling feed.
+python3 - "$mountroot/etc/pacman.conf" "$releases/$tag" "$channel" <<'PY'
+from pathlib import Path
+import re, sys
+p = Path(sys.argv[1])
+text = p.read_text().replace(sys.argv[2] + '\n', f'https://aurorasilicon.org/alarm-aurora/{sys.argv[3]}/aarch64\n')
+if 'releases/download/testing-' in text or re.search(r'(?m)^Server = file:', text):  # stock has a file:// example in a comment
+    raise SystemExit('pacman.conf still names a build-time repository')
+p.write_text(text)
+PY
+fi
+# "pacman -Scc --noconfirm" answers its own question with no and deletes nothing.
+find "$mountroot/var/cache/pacman/pkg" -mindepth 1 -delete
+rm -f "$mountroot/tmp/asahi-alarm.gpg" "$mountroot/tmp/aurora-alarm.asc"
+# The first boot must find nothing left to change. A unit the image keeps
+# off although a preset enables it needs a line in 80-aurora-image.preset.
+presets=$(chroot "$mountroot" systemctl preset-all --preset-mode=enable-only 2>&1) || { printf '%s\n' "$presets" >&2; exit 1; }
+if grep -E '^(Created symlink|Removed) ' <<<"$presets" >&2; then
+  echo 'Units differ from their presets; the first boot would change them' >&2
+  exit 1
+fi
+# What no Wallace image may lack or have, whoever builds it. Called on the finished root and again on the final root.img.
+wallace_gates() {
+  local unit
+  for unit in aurora-speaker-upgrade aurora-stub-finish; do
+    [[ $(readlink "$1/etc/systemd/system/$unit.service") == /dev/null ]] || { echo "$unit.service is not masked" >&2; return 1; }
+  done
+  if [[ -e $1/etc/wallace/touchid ]] || ! grep -qx 'ConditionPathExists=/etc/wallace/touchid' "$1/usr/lib/systemd/system/aurora-sep.service.d/10-wallace.conf"; then
+    echo 'the Secure Enclave driver would load before the owner asked for Touch ID' >&2; return 1
+  fi
+  if [[ -n $(find "$1/etc/speakerguardd" "$1/var/lib/aurora-speaker-upgrade" -name provision.conf 2>/dev/null) ]]; then
+    echo 'a provision.conf turns the speakers on without the check' >&2; return 1
+  fi
+  [[ ! -e $1/etc/profile.d/aurora-upgrade-offer.sh ]] || { echo 'the macOS beta offer is installed' >&2; return 1; }
+  if [[ $(chroot "$1" pacman-conf --repo-list | xargs) != 'wallace wallace-core wallace-extra wallace-software' ]] || grep -rE '^SigLevel.*(TrustAll|Never)' "$1/etc/pacman.conf" "$1/etc/pacman.d"; then
+    echo 'pacman.conf: not the four signed repositories' >&2; return 1
+  fi
+  # The maintainer's gate: a Norwegian keyboard at every layer. The script is not in the public repository.
+  if [[ -e $here/../t6040-image-preflight.sh ]]; then bash "$here/../t6040-image-preflight.sh" --root "$1" || return 1
+  else echo 'no t6040-image-preflight.sh: the keyboard gate did not run'; fi
+}
+if $wallace; then
+  wallace_gates "$mountroot"
+  chroot "$mountroot" niri validate -c /etc/niri/config.kdl
+  chroot "$mountroot" niri validate -c /usr/lib/wallace/greeter/niri.kdl
+fi
+# Every image ships the basics (locale, terminal, wallpapers, network, lid
+# policy); a build that lacks one fails here instead of on a Mac.
+python3 "$here/check-basics.py" --profile "${profile#arch-}" --root "$mountroot"
+# Retire only this disposable chroot's key agent before unmounting its devices.
+python3 "$here/stop-image-key-agents.py" "$mountroot"
+for path in dev proc sys run boot/efi boot ''; do
+  if mountpoint -q "$mountroot${path:+/$path}"; then
+    if ! umount -R "$mountroot${path:+/$path}"; then
+      python3 "$here/diagnose-image-mounts.py" "$mountroot"
+      exit 1
+    fi
+  fi
+done
+losetup -d "$loop";loop=''
+if ! STAGE1_LOGO=$here/stage1-logo.py bash "$finalizer/images/finalize-image" "$image" "$profile" "$installer"; then
+  python3 "$here/diagnose-image-mounts.py" /tmp
+  exit 1
+fi
+# A Stage 1 with the CTXR window chainloads these, on Mach-O Macs.
+if $monitor_free; then
+  python3 "$here/prepare-ctxr-stage2.py" "$installer/esp/m1n1"
+fi
+# Check the boot configuration and file sizes on the final installer ESP.
+python3 "$here/check-basics.py" --profile "${profile#arch-}" --esp "$installer/esp" \
+  --boot-image "$installer/boot.img" --boot-uuid "$boot_uuid" --efi-uuid "$efi_uuid" \
+  --root-uuid "$root_uuid"
+if $wallace; then
+  menu=$installer/esp/limine.conf
+  grep -qx 'editor_enabled: no' "$menu" || { echo 'the boot menu has its editor on' >&2; exit 1; }
+  grep -qx '/Rescue' "$menu" || { echo 'the boot menu has no rescue entry' >&2; exit 1; }
+  # Rule 1 at the disk prompt: the initramfs inside the kernel file that a Mac starts.
+  for uki in "$installer"/esp/Aurora/limine/*/linux.efi; do
+    objcopy -O binary --only-section=.initrd "$uki" "$finalizer/initrd"
+    [[ ! -e $here/../t6040-image-preflight.sh ]] || bash "$here/../t6040-image-preflight.sh" --initramfs "$finalizer/initrd"
+  done
+fi
+# The finalizer removes pacman's own keyring last, so private keys are looked
+# for in the root filesystem as the installer writes it.
+mount -o ro,loop,subvol=root "$installer/root.img" "$mountroot"
+python3 "$here/check-basics.py" --profile "${profile#arch-}" --keys-root "$mountroot"
+if $wallace; then
+  wallace_gates "$mountroot"
+  # The boot files have our device tree and kernel, and nothing is off that aura would switch on by itself (boot NOR, left ports).
+  modules=$(echo "$mountroot"/usr/lib/modules/*)
+  if ! python3 "$here/check-boot-files.py" "$installer" "$modules/dtbs/apple/t6040-j614s.dtb" "$modules/vmlinuz" "$modules/config"; then
+    rm -rf "$installer" "$output"
+    echo 'The image was deleted: check-boot-files.py did not pass it' >&2
+    exit 1
+  fi
+fi
+umount "$mountroot"
+if [[ $profile == public ]] && ! python3 "$here/leak-check.py" "$installer"; then
+  rm -rf "$installer" "$output"
+  echo 'The image was deleted: leak-check.py did not pass it' >&2
+  exit 1
+fi
+if [[ -n ${TEST_KEY:-} ]]; then echo 'Built with a throwaway update key: not for release.' > "$installer/TEST-KEY"; fi
+tar --sparse -C "$installer" -cf - . | zstd -T4 -3 -o "$work/out/$profile-filesystems.tar.zst"
+sha256sum "$work/out/$profile-filesystems.tar.zst" > "$work/out/$profile-filesystems.tar.zst.sha256"

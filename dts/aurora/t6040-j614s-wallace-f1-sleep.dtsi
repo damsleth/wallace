@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Sleep (s2idle): include it last. It needs our kernel's sleep patches; a kernel that never refuses a sleep must not be
+ * given this tree.
+ *
+ * e5s deleted apple,sleep-host-stop from &dcp. Here it stays: the kernel ignores it.
+ * The sleep controller and ps_dispext0_cpu (0x350) stay disabled: the kernel refuses to sleep if either is not.
+ */
+
+/* Only an idle state reaches tick_freeze(): without it the CPUs keep taking ticks through the sleep (2022). */
+&cpuidle {
+	status = "okay";
+};
+
+/*
+ * No power domain, as in the tag's own J614s node: ps_nub_spmi0 is disabled, and with it named here the controller
+ * failed its probe (-110) on every 7.3 boot up to e6, leaving no RTC at all. pmic@e keeps read-only.
+ */
+&nub_spmi0 {
+	/delete-property/ power-domains;
+};
+
+/* The wake alarm. Its driver touches the PMU only after wallace-sleep binds it (rtc_apple_pmu.bind). */
+&pmu_rtc {
+	status = "okay";
+};
+
+/*
+ * The external display processor, its PHY and its crossbar run through the sleep, on the wakeup path. genpd honours
+ * that only for a domain that was on when its driver probed or that has this property (atcN_common_dp has it already).
+ * Without it DISPEXT0 would be cut at noirq under a running processor, which resets the SoC. The Type-C pipe's
+ * domains (dispext1, atc0-2) are here for a tree that enables it.
+ */
+&ps_dispext0_fe { apple,sleep-wakeup-path; };
+&ps_dispext1_fe { apple,sleep-wakeup-path; };
+&ps_atc0_usb { apple,sleep-wakeup-path; };
+&ps_atc1_usb { apple,sleep-wakeup-path; };
+&ps_atc2_usb { apple,sleep-wakeup-path; };
+&ps_atc3_usb { apple,sleep-wakeup-path; };

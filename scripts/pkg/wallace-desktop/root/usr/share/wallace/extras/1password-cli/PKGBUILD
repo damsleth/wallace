@@ -1,0 +1,26 @@
+# 1Password's command line tool, from its maker. "wallace extras" builds this on the owner's Mac and gives the version.
+pkgname=1password-cli
+pkgver=${WALLACE_PKGVER:?set by wallace extras}
+pkgrel=1
+pkgdesc="1Password command line tool"
+arch=(aarch64)
+url="https://www.1password.dev/cli"
+license=(LicenseRef-1Password-Proprietary)
+options=(!strip !debug)
+install=1password-cli.install
+_f=op_linux_arm64_v$pkgver.zip
+source=("https://cache.agilebits.com/dist/1P/op2/pkg/v$pkgver/$_f")
+noextract=("$_f")
+sha256sums=(SKIP)
+
+# The signature is inside the archive, so both are read out of it here, before anything is unpacked.
+verify() {
+    bsdtar -xOf "$_f" op.sig > op.sig
+    bsdtar -xOf "$_f" op | gpg --batch --assert-signer 3FEF9748469ADBE15DA7CA80AC2D62742012EA22 --verify op.sig -
+}
+
+package() {
+    mkdir -p "$pkgdir/usr/bin"
+    bsdtar -xOf "$_f" op > "$pkgdir/usr/bin/op"     # read as verify() reads it, so it is what the signature covers
+    chmod 755 "$pkgdir/usr/bin/op"
+}

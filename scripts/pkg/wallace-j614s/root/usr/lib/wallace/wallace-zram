@@ -1,0 +1,10 @@
+#!/bin/sh
+# Compressed swap in memory: half of it, at most 8 GiB, zstd. Not zram-generator: on a kernel without zram that holds the
+# boot for 90 s, waiting for its device. Here such a kernel just gets no swap.
+modprobe -q zram 2>/dev/null
+[ -e /sys/class/zram-control ] || { echo "this kernel has no zram: no swap"; exit 0; }
+grep -q '^/dev/zram' /proc/swaps && exit 0
+udevadm wait --timeout=30 /dev/zram0   # zramctl waits for udev too, but only 3 s, too short at a busy start
+mib=$(awk '/^MemTotal/ {m = $2 / 2048; print int(m > 8192 ? 8192 : m)}' /proc/meminfo)
+dev=$(zramctl --find --size "${mib}MiB" --algorithm zstd) || exit 1
+mkswap -q "$dev" && swapon --priority 100 --discard "$dev" && echo "$dev: $mib MiB"

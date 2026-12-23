@@ -1,0 +1,7 @@
+#!/bin/sh
+# wallace speakers on | off     the built-in speakers (on from the first start)
+case ${1:-} in
+    on) exec wallace-audio provision ;;
+    off) exec wallace-audio disarm ;;
+    *) sed -n '2s/^# //p' "$0"; exit 2 ;;
+esac

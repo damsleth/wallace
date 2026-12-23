@@ -1,0 +1,12 @@
+#!/bin/bash
+# The rescue entry's first question, as root on console 1 (wallace-rescue.service); the login comes after it.
+# A forgotten password needs the recovery key: signing in, sudo and "wallace passwd" all want the old one.
+# On a disk without encryption nothing would ask for that key, so there is no question there.
+lsblk -snlpo NAME,FSTYPE "$(findmnt -nvo SOURCE /)" | grep -q ' crypto_LUKS$' || exit 0
+printf '\n\nWallace rescue\n
+Press Enter to sign in. "sudo reboot" starts the normal system.
+Forgotten your password? Type "new" and press Enter. You need the recovery key.\n\n'
+while read -rp '> ' answer && [ "$answer" = new ]; do
+    wallace-passwd
+    echo 'Press Enter to sign in, or type "new" to try again.'   # the login clears the screen: time to read what came of it
+done

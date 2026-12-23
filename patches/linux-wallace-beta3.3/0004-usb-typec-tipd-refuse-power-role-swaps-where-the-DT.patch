@@ -1,0 +1,57 @@
+From c44217ddae3f5542d1495b83dad6b2a04ca87ba8 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 18:27:42 +0100
+Subject: [PATCH 04/54] usb: typec: tipd: refuse power role swaps where the DT
+ says so
+
+The typec class lets root write a port's power_role, which sends SWSr
+(become source) or SWSk. The connector's power-role in the DT does not
+stop it: tps6598x_register_port() takes the port type from the
+controller's SYSTEM_CONF, which reports a dual-role port. Add
+apple,no-power-role-swap, the counterpart of apple,no-data-role-swap, so
+a Wallace DT can keep both swaps away from sysfs. Wallace
+allows sourcing VBUS only toward a known passive sink, not toward a
+charger or another host.
+
+The PD firmware's own negotiation is unchanged.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit edbd2baada7052cd07ed4868df6c736b9c0c7bbb)
+---
+ Documentation/devicetree/bindings/usb/apple,sn201202x.yaml | 6 ++++++
+ drivers/usb/typec/tipd/core.c                              | 4 ++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/usb/apple,sn201202x.yaml b/Documentation/devicetree/bindings/usb/apple,sn201202x.yaml
+index c491b57ae165..ec74772544b9 100644
+--- a/Documentation/devicetree/bindings/usb/apple,sn201202x.yaml
++++ b/Documentation/devicetree/bindings/usb/apple,sn201202x.yaml
+@@ -120,6 +120,12 @@ properties:
+       without end, as on the J613, so the port keeps the data role it
+       negotiated and refuses a swap.
+ 
++  apple,no-power-role-swap:
++    type: boolean
++    description:
++      Refuse power role swap requests (SWSr, SWSk) from the operating system.
++      The controller's own power negotiation is unchanged.
++
+   apple,no-dp-sid-update:
+     type: boolean
+     description:
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index 46d075297a71..fcd6466fc56b 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -740,6 +740,10 @@ VISIBLE_IF_KUNIT int tps6598x_pr_set(struct typec_port *port, enum typec_role ro
+ {
+ 	struct tps6598x *tps = typec_get_drvdata(port);
+ 
++	/* Wallace: no SWSr/SWSk from sysfs where the DT says so: it could feed a charger */
++	if (device_property_read_bool(tps->dev, "apple,no-power-role-swap"))
++		return -EOPNOTSUPP;
++
+ 	return tps6598x_pr_swap(tps, role, TPS_PR_SWAP_CMD_TIMEOUT_MS,
+ 				TPS_PR_SWAP_TIMEOUT_US, TPS_PR_SWAP_POLL_US);
+ }
+

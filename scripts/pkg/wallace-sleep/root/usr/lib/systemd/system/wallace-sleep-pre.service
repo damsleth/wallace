@@ -1,0 +1,12 @@
+# sleep.target requires it: if it fails, the Mac does not sleep. Its stop runs when the sleep is over.
+[Unit]
+Description=Lock and quiet the wake sources before sleep
+Before=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/wallace-sleep pre
+ExecStop=/usr/bin/wallace-sleep post
+TimeoutSec=20

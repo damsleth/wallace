@@ -1,0 +1,17 @@
+# The public image: wallace/aurora-beta33-9, on Aurora's tag aurora-7.3.0-beta3.3. _release and sha256sums are written by build.sh PIN=1.
+pkgver=7.3.0.beta3.3
+pkgrel=9
+_release=7.3.0-wallace-e7a1b3fe-g6c8fd6b7c9bc
+_dtb=t6040-j614s-wallace-beta31-public
+# What aurora-boot, uboot-aurora and aura ask of the kernel. Aurora's linux-aurora 7.3.0.aurora1-93 pins the same tag (alarm-aurora
+# 4635680e), and CONFIG_ARM64_CTXR_EXECMEM=y is what aurora-ctxr-execmem stands for: change both with the kernel. No dtb-abi
+# file: without one update-m1n1 takes generation 1, which is what Aurora's own kernel says too.
+_provides=(linux-aurora=7.3.0.aurora1-93 linux-asahi=7.3.0.aurora1 aurora-ctxr-execmem)
+# As linux-aurora: without the updater that tries new device trees out first (update-aura), the kernel would move and they would not.
+_depends=(aurora-stage2-trial)
+sha256sums=('802941849ce8446c5d3dc90b949426e7b84fd9ff9cda415c03202a2ccd0df62b'
+            'fe4f56db41529dd71eb7c2edfdd9043fff1eef56634eadcf2123d2e55d04aa1b'
+            'd3fe2e13e2e70eba9953dbbc5ef6d02da76f1313a41169c07b1b2a94ab4928a0'
+            'da6136c2bd1d3903aff7c4842f7414d8b01d646a18dab95e857f552f4aa80382'
+            '3b4325826eea1b8a0cb1b54a3c3de394e6307f286b24b8984e09f30566f3b230'
+            'c9b56d000ed993fa1df7b7c645d2cb22b02eb4f579a0d7ac591258624d9d05dc')

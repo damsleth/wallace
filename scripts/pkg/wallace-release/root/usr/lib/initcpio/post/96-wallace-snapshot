@@ -1,0 +1,3 @@
+#!/bin/sh
+# After 95-aurora-limine, which writes the menu anew for every new initramfs.
+exec /usr/lib/wallace/wallace-snapshot menu

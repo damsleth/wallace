@@ -1,0 +1,59 @@
+Wallace's changes to images/finalize-image of aurora-silicon/aurora-platform at 3ef4cd0df1703c17966f24f92a19431f85c492e9
+(MIT, Copyright (c) 2026 Aurora Silicon): the profile names (the installer knows both of ours as
+wallace-niri), the boot menu's last step, our logo in both loaders, and a trim before the images are copied.
+
+--- a/images/finalize-image
++++ b/images/finalize-image
+@@ -8,7 +8,7 @@
+ # BEGIN profile
+ case $profile in
+   fedora-kde|fedora-gnome|fedora-minimal) distribution=fedora backend=dracut;;
+-  arch-kde|arch-gnome|arch-minimal) distribution=arch backend=mkinitcpio;;
++  public|cj|arch-kde|arch-gnome|arch-minimal) distribution=arch backend=mkinitcpio;;
+   debian-kde|debian-gnome|debian-minimal) distribution=debian backend=dracut;;
+   # Ubuntu is packaged and booted as Debian is (dpkg, maintainer-script units, dracut's initrd.img-<kernel>).
+   ubuntu-gnome|ubuntu-minimal) distribution=ubuntu backend=dracut;;
+@@ -154,6 +154,10 @@
+     # Limine boots kernel and initramfs copies from the ESP; refresh them
+     # after mkinitcpio -P embeds /etc/aurora/image-layout into the initramfs.
+     chroot "$scratch/root" /usr/lib/aurora/aurora-limine-update --no-clean
++    # Wallace: that wrote the menu anew, without the rescue entry and with the editor.
++    if [[ -x $scratch/root/usr/lib/wallace/wallace-snapshot ]]; then
++      chroot "$scratch/root" /usr/lib/wallace/wallace-snapshot menu
++    fi
+   fi
+   id_inventories=()
+   for image in "$scratch/root/boot"/initramfs-*.img; do
+@@ -198,6 +202,13 @@
+   exit 1
+ fi
+ # END stage2 aura
++# Wallace: our logo. Stage 2 has it behind aura (wallace-branding's /etc/default/update-aura), Stage 1 in the place of Aurora's.
++logo=$scratch/root/usr/lib/aurora-boot/wallace.logo
++if [[ -s $logo ]]; then
++  cat "$aura_bin" "$logo" > "$scratch/aura-logo.bin"
++  aura_bin=$scratch/aura-logo.bin
++  python3 "$STAGE1_LOGO" "$logo" "$output"/esp/aurora/stage1*
++fi
+ python3 "$(dirname -- "${BASH_SOURCE[0]}")/prepare-stage2.py" \
+   --combined "$output/esp/m1n1/boot.bin" \
+   --aura "$aura_bin" \
+@@ -238,6 +249,9 @@
+ # END per-install IDs
+ btrfs filesystem sync "$scratch/root"
+ sync
++# Wallace: deleted files (pacman's build key, the package cache) must not stay in the raw images.
++fstrim "$scratch/root"
++fstrim "$scratch/root/boot"
+ # Unmount the filesystems before copying their final byte identities.
+ for path in dev proc sys run boot/efi boot ''; do
+   if mountpoint -q "$scratch/root${path:+/$path}"; then umount -R "$scratch/root${path:+/$path}"; fi
+@@ -253,7 +267,7 @@
+  path=out/name
+  with path.open('rb') as stream: digest=hashlib.file_digest(stream,'sha256').hexdigest()
+  images[name]={'bytes':path.stat().st_size,'sha256':digest}
+-(out/'image.json').write_text(json.dumps({'schema':1,'installation_profile':profile,
++(out/'image.json').write_text(json.dumps({'schema':1,'installation_profile':'wallace-niri' if profile in ('public','cj') else profile,
+  'layout_kind':{'fedora':'fedora','arch':'alarm','debian':'debian','ubuntu':'ubuntu'}[sys.argv[7]]+'-btrfs-v1',
+  'root_uuid':sys.argv[3],'boot_uuid':sys.argv[4],'efi_uuid':sys.argv[5],
+  'efi_volume_id':sys.argv[5].replace('-',''),'efi_bytes':int(sys.argv[6]),

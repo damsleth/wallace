@@ -1,0 +1,69 @@
+#!/bin/bash
+# Change the owner's password. The same one opens the disk, so both change or neither does.
+# As yourself it asks for the present one first; the keyring needs that to follow (wallace-desktop.install).
+# Forgotten: as root it asks for the recovery key instead (the rescue entry, wallace-rescue), and the keyring then keeps the old password.
+set -euo pipefail
+umask 077
+OWNER=$(id -nu 1000 2>/dev/null) || OWNER=   # after Aurora's own questions there is no file
+[ ! -r /etc/wallace/owner.conf ] || . /etc/wallace/owner.conf
+stop() { echo "$*" >&2; exit 1; }
+ask() { IFS= read -rsp "$2: " "$1" || exit 1; echo >&2; }
+root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n "$@"; fi; }
+
+opens() { printf %s "$1" | cryptsetup open --test-passphrase --key-file=- "$disk" 2>/dev/null; }
+change_disk() {  # as root: <password or recovery key that opens it now> <new password>. 3: the first does not open it
+    disk=$(findmnt -nvo SOURCE /)
+    [[ $disk == /dev/* ]] || return 0
+    disk=$(lsblk -snlpo NAME,FSTYPE "$disk" | awk '$2 == "crypto_LUKS" {print $1}')
+    [ -n "$disk" ] || return 0
+    if ! opens "$1"; then   # the recovery key without its dashes, or in small letters: the disk's own prompt takes it so too
+        local k=${1^^}; k=${k//[ -]/}; [ ${#k} = 24 ] || return 3
+        set -- "${k:0:4}-${k:4:4}-${k:8:4}-${k:12:4}-${k:16:4}-${k:20}" "$2"
+        opens "$1" || return 3
+    fi
+    if [[ $1 =~ ^([A-Z2-9]{4}-){5}[A-Z2-9]{4}$ ]]; then
+        # The recovery key stays and opens the disk meanwhile. Aurora's setup keeps the password in slot 1.
+        if cryptsetup luksDump "$disk" | grep -q '^  1: luks2'; then printf %s "$1" | cryptsetup luksKillSlot -q --key-file=- "$disk" 1; fi
+        printf %s "$2" | cryptsetup luksAddKey -q --key-slot 1 --key-file <(printf %s "$1") "$disk" -
+    else
+        printf %s "$1" | cryptsetup luksChangeKey -q --key-file=- "$disk" <(printf %s "$2")   # LUKS2: the old key goes last
+    fi
+    opens "$2"
+}
+if [ "${1:-}" = --disk ]; then
+    IFS= read -r present; IFS= read -r new; change_disk "$present" "$new"; exit
+fi
+to_disk() { printf '%s\n' "$1" "$2" | root "$0" --disk; }   # not in arguments, which every user can read
+
+present=
+if [ "$(id -u)" != 0 ]; then
+    [ "$(id -un)" = "$OWNER" ] || exec passwd   # another account does not open the disk
+    if sudo -n passwd -S "$OWNER" 2>/dev/null < /dev/null | grep -q "^$OWNER N"; then exec sudo "$0"; fi   # no password yet
+    ask present 'Present password'
+    printf '%s\n' "$present" | sudo -S -p '' -v 2>/dev/null || stop 'That is not your password. Nothing was changed.'
+fi
+ask new 'New password'
+ask again 'The same again'
+[ "$new" = "$again" ] || stop 'Not the same twice. Nothing was changed.'
+[ ${#new} -ge 8 ] || stop 'That is too short. It needs 8 characters or more. Nothing was changed.'   # as at the first start
+[ "$new" != "$present" ] || stop 'That is the present password. Nothing was changed.'
+
+key=$present
+trap '' INT HUP TERM   # not between the disk and the account
+if to_disk "$key" "$new"; then :; else
+    [ $? = 3 ] || stop 'The disk did not take the new password. Nothing was changed.'
+    ask key 'What opens the disk now: its password, or the recovery key'
+    to_disk "$key" "$new" || stop 'That does not open the disk. Nothing was changed.'
+fi
+if [ "$(id -u)" = 0 ]; then
+    printf '%s:%s\n' "$OWNER" "$new" | chpasswd || stop "The disk has the new password, $OWNER does not. Run this again."
+elif ! printf '%s\n' "$present" "$new" "$new" | passwd; then
+    to_disk "$new" "$present" || stop 'The disk has the new password, your account does not. Run this again.'
+    stop 'Your password was refused. Nothing was changed.'
+fi
+# A root from before the encrypted image keeps the hash in the shared home image (wallace-home).
+if [ -x /usr/lib/wallace/wallace-home ]; then
+    root sh -c 'umask 077; mkdir -p /root/.wallace; getent shadow "$1" | cut -d: -f2 > "/root/.wallace/$1.passwd-hash"' - "$OWNER"
+fi
+sync   # the disk's new key is written already; after a power cut now the account would have its old password back
+echo 'Done. The new password also opens the disk, if it is encrypted.'

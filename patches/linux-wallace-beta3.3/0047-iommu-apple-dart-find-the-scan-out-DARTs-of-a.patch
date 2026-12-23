@@ -1,0 +1,270 @@
+From f01fbe42d6d960aac083ee8c24dc136d18bbbb3d Mon Sep 17 00:00:00 2001
+From: VeVeeS <i@vevees.com>
+Date: Tue, 22 Dec 2026 23:15:25 +0530
+Subject: [PATCH 47/54] iommu/apple-dart: find the scan-out DARTs of a
+ held-back display subsystem
+
+display_scanout is decided at probe, from the display subsystems that
+are available. The staged T6041 display gate sets the display subsystem
+to "disabled" before any device exists and to "okay" only once the
+DARTs its iommus name are bound. So on those Macs every display DART
+probes without the flag, and its range invalidates get only
+DART_T8110_FLUSH_BUSY_TIMEOUT (2 ms).
+
+On a J614s with system firmware 26.6.2, the range invalidates of
+dispext1's 602300000.iommu stayed busy for 4.6 to 7.8 ms when a session
+took over two external displays with the lid closed. The unmap of a
+freed framebuffer returned -ETIMEDOUT and apple_dart_retire_stuck()
+stopped the machine.
+
+Let the probe count a display subsystem whatever its status. The
+hibernation restore keeps asking for an available one.
+
+The new KUnit case checks both on an overlay with an enabled and a
+disabled display subsystem, and the host test checks that the J700
+tree gives the same two DARTs when its display subsystem is disabled.
+
+Link: https://github.com/aurora-silicon/linux/issues/6159
+Suggested-by: BL3IP <230514768+BL3IP@users.noreply.github.com>
+Signed-off-by: VeVeeS <i@vevees.com>
+(cherry picked from commit 9edb909da4e24be3e0a006a00bcc5906965928c6)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/iommu/Makefile                     |  1 +
+ drivers/iommu/apple-dart-test.c            | 32 +++++++++++++
+ drivers/iommu/apple-dart.c                 | 25 +++++++----
+ drivers/iommu/apple_dart_scanout_test.dtso | 52 ++++++++++++++++++++++
+ tools/asahi/apple-dart-tlb-stall-tests.py  | 24 +++++++---
+ 5 files changed, 121 insertions(+), 13 deletions(-)
+ create mode 100644 drivers/iommu/apple_dart_scanout_test.dtso
+
+diff --git a/drivers/iommu/Makefile b/drivers/iommu/Makefile
+index 6ac08f958cfb..127a6c722b9c 100644
+--- a/drivers/iommu/Makefile
++++ b/drivers/iommu/Makefile
+@@ -38,5 +38,6 @@ obj-$(CONFIG_SPRD_IOMMU) += sprd-iommu.o
+ obj-$(CONFIG_APPLE_DART) += apple-dart.o
+ obj-$(CONFIG_APPLE_DART_KUNIT_TEST) += apple_dart_ave_text_test.dtbo.o
+ obj-$(CONFIG_APPLE_DART_KUNIT_TEST) += apple_dart_clients_test.dtbo.o
++obj-$(CONFIG_APPLE_DART_KUNIT_TEST) += apple_dart_scanout_test.dtbo.o
+ obj-$(CONFIG_VSI_IOMMU) += vsi-iommu.o
+ obj-$(CONFIG_IOMMU_DEBUG_PAGEALLOC) += iommu-debug-pagealloc.o
+diff --git a/drivers/iommu/apple-dart-test.c b/drivers/iommu/apple-dart-test.c
+index fff7118fd315..e1f76856952c 100644
+--- a/drivers/iommu/apple-dart-test.c
++++ b/drivers/iommu/apple-dart-test.c
+@@ -3935,6 +3935,37 @@ static void apple_dart_test_client_links(struct kunit *test)
+ 	}
+ }
+ 
++/*
++ * The DARTs a display subsystem scans out through. A probing DART also counts
++ * a subsystem the staged display gate still holds back as disabled; the
++ * hibernation restore counts only an available one.
++ */
++static void apple_dart_test_display_scanout(struct kunit *test)
++{
++	static const struct {
++		const char *path;
++		bool probe;
++		bool available;
++	} darts[] = {
++		{ "/kunit-dart-scanout/disp-iommu", true, true },
++		{ "/kunit-dart-scanout/ext-disp-iommu", true, true },
++		{ "/kunit-dart-scanout/held-disp-iommu", true, false },
++		{ "/kunit-dart-scanout/fw-iommu", false, false },
++		{ "/kunit-dart-scanout/storage-iommu", false, false },
++	};
++
++	KUNIT_ASSERT_EQ(test, of_overlay_apply_kunit(test, apple_dart_scanout_test), 0);
++	for (unsigned int i = 0; i < ARRAY_SIZE(darts); i++) {
++		struct device_node *np __free(device_node) = of_find_node_by_path(darts[i].path);
++
++		KUNIT_ASSERT_NOT_NULL_MSG(test, np, "%s", darts[i].path);
++		KUNIT_EXPECT_EQ_MSG(test, apple_dart_display_scanout(np, false), darts[i].probe,
++				    "%s", darts[i].path);
++		KUNIT_EXPECT_EQ_MSG(test, apple_dart_display_scanout(np, true),
++				    darts[i].available, "%s", darts[i].path);
++	}
++}
++
+ /* Exercise the firmware-reservation callback, including the OF default prot. */
+ static void apple_dart_test_ave_text_prot(struct kunit *test)
+ {
+@@ -5085,6 +5116,7 @@ static void apple_dart_test_sleep_passthrough_failure(struct kunit *test)
+ static struct kunit_case apple_dart_test_cases[] = {
+ 	KUNIT_CASE(apple_dart_test_dcp_adt_target),
+ 	KUNIT_CASE(apple_dart_test_client_links),
++	KUNIT_CASE(apple_dart_test_display_scanout),
+ 	KUNIT_CASE(apple_dart_test_ave_text_prot),
+ 	KUNIT_CASE(apple_dart_test_cache_coherency),
+ 	KUNIT_CASE(apple_dart_test_dapf_t8020_used),
+diff --git a/drivers/iommu/apple-dart.c b/drivers/iommu/apple-dart.c
+index e73d64e5138d..e3ca18d81854 100644
+--- a/drivers/iommu/apple-dart.c
++++ b/drivers/iommu/apple-dart.c
+@@ -1156,22 +1156,28 @@ static bool apple_dart_fw_handoff_enabled(const struct apple_dart *dart)
+ }
+ 
+ /*
+- * Whether an available display subsystem, the component master the DRM driver
+- * binds and the loader walks for the scan-out DARTs it hands off, lists a
+- * stream of @np in its iommus: the display pipe scans out through this DART.
++ * Whether a display subsystem, the component master the DRM driver binds and
++ * the loader walks for the scan-out DARTs it hands off, lists a stream of @np
++ * in its iommus: the display pipe scans out through this DART.
+  * On J700 that is disp0 and dispext0, on J815 disp0, dispext0 and dispext1.
+  * The DCP and DCPEXT firmware DARTs are named only by their coprocessors, and
+  * a PCIe device such as the Wi-Fi reaches its DART through its host bridge's
+  * iommu-map.
++ *
++ * With @available, only a display subsystem that is available counts. The
++ * probe asks without it: the staged T6041 display gate holds the subsystem
++ * back as "disabled" until the DARTs its iommus name are bound and sets it to
++ * "okay" only then, so every scan-out DART of such a Mac probes while the
++ * subsystem is still disabled.
+  */
+-static bool apple_dart_display_scanout(struct device_node *np)
++static bool apple_dart_display_scanout(struct device_node *np, bool available)
+ {
+ 	struct of_phandle_args args;
+ 	bool match;
+ 	int i;
+ 
+ 	for_each_compatible_node_scoped(display, NULL, "apple,display-subsystem") {
+-		if (!of_device_is_available(display))
++		if (available && !of_device_is_available(display))
+ 			continue;
+ 		for (i = 0; !of_parse_phandle_with_args(display, "iommus", "#iommu-cells",
+ 							i, &args); i++) {
+@@ -1195,7 +1201,7 @@ static bool apple_dart_hib_defer_reimport(struct device_node *np)
+ 	struct of_phandle_args args;
+ 	int i;
+ 
+-	if (apple_dart_display_scanout(np))
++	if (apple_dart_display_scanout(np, true))
+ 		return true;
+ 
+ 	for_each_compatible_node_scoped(pmp, NULL, "apple,t6000-pmp-v2") {
+@@ -8494,8 +8500,11 @@ static int apple_dart_probe(struct platform_device *pdev)
+ 				    &dart->sleep_restore_late);
+ 	/* Reserved table-page lifetime requires the matched three-level loader. */
+ 	dart->fw_handoff = apple_dart_fw_handoff_enabled(dart);
+-	/* Only a locked DART takes the range invalidates apple_dart_t8110_tlb_wait() waits out. */
+-	dart->display_scanout = dart->locked && apple_dart_display_scanout(dev->of_node);
++	/*
++	 * Only a locked DART takes the range invalidates apple_dart_t8110_tlb_wait()
++	 * waits out. The display subsystem may still be held back as disabled here.
++	 */
++	dart->display_scanout = dart->locked && apple_dart_display_scanout(dev->of_node, false);
+ 	/* Locked DART TCR_4LEVEL bits are immutable after boot; cache them while powered. */
+ 	if (dart->locked && !dart->cold_gen3 && dart->hw->tcr_4level) {
+ 		unsigned int sid;
+diff --git a/drivers/iommu/apple_dart_scanout_test.dtso b/drivers/iommu/apple_dart_scanout_test.dtso
+new file mode 100644
+index 000000000000..ffaf8c59710b
+--- /dev/null
++++ b/drivers/iommu/apple_dart_scanout_test.dtso
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/dts-v1/;
++/plugin/;
++
++&{/} {
++	kunit-dart-scanout {
++		fw: fw-iommu {
++			#iommu-cells = <1>;
++		};
++
++		disp: disp-iommu {
++			#iommu-cells = <1>;
++		};
++
++		ext_disp: ext-disp-iommu {
++			#iommu-cells = <1>;
++		};
++
++		held_disp: held-disp-iommu {
++			#iommu-cells = <1>;
++		};
++
++		storage: storage-iommu {
++			#iommu-cells = <1>;
++		};
++
++		display-subsystem {
++			compatible = "apple,display-subsystem";
++			iommus = <&disp 0>, <&ext_disp 0>;
++		};
++
++		/* As the staged display gate leaves it until its DARTs are bound. */
++		held-display-subsystem {
++			compatible = "apple,display-subsystem";
++			iommus = <&held_disp 0>;
++			status = "disabled";
++		};
++
++		dcp {
++			compatible = "apple,dcp";
++			iommus = <&fw 0>;
++
++			piodma {
++				iommus = <&disp 4>;
++			};
++		};
++
++		nvme {
++			iommus = <&storage 0>;
++		};
++	};
++};
+diff --git a/tools/asahi/apple-dart-tlb-stall-tests.py b/tools/asahi/apple-dart-tlb-stall-tests.py
+index be6f347cbdd2..f6247e420e60 100644
+--- a/tools/asahi/apple-dart-tlb-stall-tests.py
++++ b/tools/asahi/apple-dart-tlb-stall-tests.py
+@@ -384,18 +384,29 @@
+ 			if (!dt_compatible(&dt_nodes[i], "apple,t8110-dart"))
+ 				continue;
+ 			darts++;
+-			if (apple_dart_display_scanout(&dt_nodes[i]))
++			if (apple_dart_display_scanout(&dt_nodes[i], true))
+ 				printf("scanout %s\n", dt_nodes[i].path);
++			/* The same DARTs, whether or not availability is asked for. */
++			assert(apple_dart_display_scanout(&dt_nodes[i], false) ==
++			       apple_dart_display_scanout(&dt_nodes[i], true));
+ 			assert(!dt_refs);
+ 		}
+ 		printf("darts %d\n", darts);
+-		/* A display subsystem that is disabled scans out through none. */
++		/*
++		 * A display subsystem that is disabled scans out through none
++		 * when only an available one counts. A probing DART still finds
++		 * the one a display gate holds back: the same DARTs as above.
++		 */
+ 		for (int i = 0; i < dt_count; i++)
+ 			if (dt_compatible(&dt_nodes[i], "apple,display-subsystem"))
+ 				dt_nodes[i].available = false;
+-		for (int i = 0; i < dt_count; i++)
+-			assert(!dt_compatible(&dt_nodes[i], "apple,t8110-dart") ||
+-			       !apple_dart_display_scanout(&dt_nodes[i]));
++		for (int i = 0; i < dt_count; i++) {
++			if (!dt_compatible(&dt_nodes[i], "apple,t8110-dart"))
++				continue;
++			assert(!apple_dart_display_scanout(&dt_nodes[i], true));
++			if (apple_dart_display_scanout(&dt_nodes[i], false))
++				printf("held-back %s\n", dt_nodes[i].path);
++		}
+ 		assert(!dt_refs);
+ #else
+ 		fprintf(stderr, "no apple_dart_display_scanout()\n");
+@@ -580,6 +591,9 @@ def check_scanout(tree, output):
+     darts = int(re.search(r'^darts (\d+)$', output, re.M).group(1))
+     assert darts >= 20, f'only {darts} DART nodes in {J700}'
+     assert picked == SCANOUT, f'scan-out DARTs {sorted(picked)}, expected {sorted(SCANOUT)}'
++    held = set(re.findall(r'^held-back (\S+)$', output, re.M))
++    assert held == SCANOUT, (f'scan-out DARTs of a held-back display subsystem {sorted(held)}, '
++                             f'expected {sorted(SCANOUT)}')
+     nodes = range(len(tree.paths))
+     dcps = {tree.paths[p] for n in nodes if 'apple,dcp' in tree.compatible(n)
+             for p, _ in tree.iommus(n)}
+

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Switch to console <n>. logind lets the active session do it without a password.
+exec busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 org.freedesktop.login1.Seat SwitchTo u "${1:?usage: wallace-vt <n>}"

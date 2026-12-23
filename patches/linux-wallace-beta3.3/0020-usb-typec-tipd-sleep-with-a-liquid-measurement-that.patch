@@ -1,0 +1,64 @@
+From 0b95dc4868a7a3bdf9d6e2ce5ff3b2eda5073550 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 00:45:56 +0100
+Subject: [PATCH 20/54] usb: typec: tipd: sleep with a liquid measurement that
+ does not end (Wallace)
+
+Without a liquid-detection result the port is down, and since "LDCM
+mitigation only for reported liquid" it is not mitigated either. The
+sleep's prepare still asked for a mitigation, got none and returned
+-EAGAIN. The PM core takes that as "ask again" and does so at once, with
+user space frozen: a measurement that never ends hung the machine there.
+
+Sleep with the port down in that state, and do not wake for an event that
+brings no result. Liquid without a mitigation still refuses the sleep, now
+with a line that says so and never with -EAGAIN.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit e1811efa22495ec66c9b46c197eda191796079e8)
+---
+ drivers/usb/typec/tipd/spmi.c | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/typec/tipd/spmi.c b/drivers/usb/typec/tipd/spmi.c
+index 043ad8e58e53..ba9b13cccbd3 100644
+--- a/drivers/usb/typec/tipd/spmi.c
++++ b/drivers/usb/typec/tipd/spmi.c
+@@ -1100,7 +1100,9 @@ static bool sn201202x_sleep_event(struct tps6598x *tps)
+ 
+ 		ldcm_ret = sn201202x_ldcm_update(tps);
+ 		/* Wake for a new result or a failure, not for a measurement. */
+-		if (ldcm_ret == -EINPROGRESS)
++		if (ldcm_ret == -EINPROGRESS ||
++		    (ldcm_ret == -EAGAIN && !sn->ldcm_wet &&
++		     tps->contaminant == TYPEC_CONTAMINANT_UNKNOWN))
+ 			ldcm_ret = 0;
+ 		ldcm_changed = tps->contaminant != last;
+ 	}
+@@ -1773,10 +1775,24 @@ static int sn201202x_prepare(struct device *dev)
+ 	/* A measurement in progress keeps the last result; its event wakes us. */
+ 	if (ret == -EINPROGRESS)
+ 		ret = 0;
++	/*
++	 * Wallace: no liquid reported and no result either. The port is down and
++	 * unmitigated on purpose (sn201202x_ldcm_set_mitigation()), so there is no
++	 * mitigation to wait for, and a measurement need never end.
++	 */
++	if (ret && !sn->ldcm_wet && tps->contaminant == TYPEC_CONTAMINANT_UNKNOWN) {
++		dev_warn(tps->dev, "no liquid-detection result (%d): sleeping with the port down\n",
++			 ret);
++		ret = 0;
++	}
+ 	if (ret && !sn->ldcm_mitigated) {
+ 		/* Do not enter sleep without a dry snapshot or mitigation ACK. */
+ 		sn201202x_ldcm_event(tps);
+-		return ret;
++		dev_warn(tps->dev, "sleep refused: %s: %d\n",
++			 sn->ldcm_wet ? "liquid in the port and no mitigation" :
++					"port controller did not answer", ret);
++		/* The PM core asks again at -EAGAIN: for ever here, with user space frozen. */
++		return ret == -EAGAIN ? -EBUSY : ret;
+ 	}
+ 	if (ret)
+ 		dev_warn(tps->dev,
+

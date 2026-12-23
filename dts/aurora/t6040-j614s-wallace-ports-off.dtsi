@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * The left-hand USB-C ports and Thunderbolt, off: nobody has run them on Wallace under Aurora's loader, aura.
+ * The right-hand port stays on, for USB only.
+ */
+
+/* The left-hand ports' PHYs and USB controllers, off on every Wallace boot: the debug tether is on port 0. */
+&atcphy0 { status = "disabled"; };
+&atcphy0_mbox { status = "disabled"; };
+&dwc3_0 { status = "disabled"; };
+&dwc3_0_dart_0 { status = "disabled"; };
+&dwc3_0_dart_1 { status = "disabled"; };
+&atcphy1 { status = "disabled"; };
+&atcphy1_mbox { status = "disabled"; };
+&dwc3_1 { status = "disabled"; };
+&dwc3_1_dart_0 { status = "disabled"; };
+&dwc3_1_dart_1 { status = "disabled"; };
+
+/* The USB4 routers need tunables that Aurora's loader provides and ours does not. */
+&usb4_0_mbox { status = "disabled"; };
+&usb4_1_mbox { status = "disabled"; };
+&usb4_2_mbox { status = "disabled"; };
+&usb4_0_acio { status = "disabled"; };
+&usb4_1_acio { status = "disabled"; };
+&usb4_2_acio { status = "disabled"; };
+&usb4_0_pcie_tunnel { status = "disabled"; };
+&usb4_1_pcie_tunnel { status = "disabled"; };
+&usb4_2_pcie_tunnel { status = "disabled"; };

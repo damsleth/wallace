@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Build the edge Mesa packages (mesa + vulkan-aurora, aurora-wip 39a87856) on an arm64 host in podman, in an ALARM
-# aarch64 container made from the pinned rootfs tarball (same sha256 as scripts/t6040-arch-root.lock).
-#   scripts/pkg/mesa-aurora-edge/build.sh <out-dir>    # e.g. ~/code/linux-build-out/pkg/mesa-aurora-edge/out1
+# aarch64 container made from the pinned rootfs tarball (its sha256 is below).
+#   scripts/pkg/mesa-aurora-edge/build.sh <out-dir>    # e.g. ~/wallace-build/pkg/mesa-aurora-edge/out1
 # W must hold ArchLinuxARM-aarch64-latest.tar.gz and the mesa source tarball (both sha256-checked).
 # Fixed build tree /build/mesa and SOURCE_DATE_EPOCH = the commit time, so two runs can be compared byte for byte.
 # Toolchain: makedepends come from today's ALARM repos (ALARM keeps no archive).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${1:?out-dir}
-W=${W:-$HOME/code/linux-build-out/pkg/mesa-aurora-edge}
+W=${W:-$HOME/wallace-build/pkg/mesa-aurora-edge}
 TAG=${TAG:-localhost/wallace-alarm-build:edge20261218}
 T=ArchLinuxARM-aarch64-latest.tar.gz
 TSHA=42a4eeaa038994ffd31fa173256ef2f0ef511358eeb41b9ea1f8626391b9b319

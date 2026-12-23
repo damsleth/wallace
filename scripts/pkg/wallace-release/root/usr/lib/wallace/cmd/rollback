@@ -1,0 +1,4 @@
+#!/bin/sh
+# wallace rollback  after starting "before the update" from the boot menu: make that the normal system again
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+exec /usr/lib/wallace/wallace-snapshot rollback

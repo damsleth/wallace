@@ -1,0 +1,3 @@
+#!/bin/sh
+# wallace setup     Wi-Fi, GitHub, dotfiles, git, fingerprint, keyboard, language, time zone
+exec /usr/lib/wallace/wallace-setup "$@"

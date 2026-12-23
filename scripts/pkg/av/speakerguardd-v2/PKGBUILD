@@ -1,8 +1,5 @@
-# Wallace (2026-12-21): alarm-aurora a808e7ae packages/speakerguardd-v2 (built by scripts/pkg/av/build.sh) with one
-# change: the installed gate.json caps the J614s operating volume at -30 dB (operating_volume_cap_db, upstream's own mechanism),
-# paired with the Wallace kernel's J614 -30 dB lease ceiling (that kernel change is not in this repository yet). The supervisor grants only while
-# the card's ceiling is at or below the cap, so a kernel without that carry (ceiling 0 dB) is never granted.
-# pkgrel 42.1 marks the change.
+# Wallace (2026-12-23): alarm-aurora a808e7ae packages/speakerguardd-v2, unchanged (built by scripts/pkg/av/build.sh).
+# 42.1 had a volume cap of our own in gate.json; pkgrel 42.2 replaces it.
 #
 # speakerguardd 1.0, the only speaker stack on every Mac and the only program
 # that takes the kernel's speaker interlock. aurora-audio pulls it with
@@ -13,7 +10,7 @@
 pkgbase=speakerguardd-v2
 pkgname=('speakerguardd-v2')
 pkgver=1.0.0alpha.2
-pkgrel=42.1
+pkgrel=42.2
 # Pin (speakerguardd main after v1.0.0-alpha.2: speakerguardd#200, #212, #213,
 # #215, #225, #226, #228, #229, #231, #232, #234, #236, #238, #239, #240,
 # #241, #242, #243, #244, #246, #248, #249, #250, #251, #252, #218, #262, #265, #266, #268, #270, #324, #325, #269, #326, #327, #328, #329, #331, #333, #332, #330, #336, #337, #338, #340, #345, #348, #350, #347, #301, #353, #342, #357, #354, #359, #204, #356, #362, #366, #364, #367, #368, #369, #370, #372, #373, #374, #375, #376, #377, #384, #382, #385, #399, #409, #411, #413, #410, #398, #289, #418, #419, #396, #421, #422, #424,
@@ -142,17 +139,7 @@ package_speakerguardd-v2() {
   install -Dm644 packaging/session/wiring.py packaging/session/gen.py -t "$pkgdir$lx/"
   # The fleet gate's data, unchanged from upstream. Every per-board value is
   # derived from the Mac's device tree and tuning at run time (wiring.py).
-  # Wallace: the installed copy carries the J614s cap; check() tested upstream's (its test wants it empty).
-  python - "$srcdir/gate.json" <<'PYGATE'
-import json, sys
-from pathlib import Path
-g = json.loads(Path('packaging/session/gate.json').read_text())
-if g['operating_volume_cap_db'] != {}:
-    raise SystemExit('gate.json: operating_volume_cap_db is no longer empty upstream; review the Wallace cap')
-g['operating_volume_cap_db'] = {'j614s': -30}
-Path(sys.argv[1]).write_text(json.dumps(g, indent=2, ensure_ascii=False) + '\n')
-PYGATE
-  install -Dm644 "$srcdir/gate.json" -t "$pkgdir/usr/share/speakerguardd/"
+  install -Dm644 packaging/session/gate.json -t "$pkgdir/usr/share/speakerguardd/"
   # The macOS parity attestation 'speakerguardd-selfcheck verify' reads
   # (speakerguardd#114): without it verify refuses every Mac.
   install -Dm644 packaging/session/parity.json -t "$pkgdir/usr/share/speakerguardd/"

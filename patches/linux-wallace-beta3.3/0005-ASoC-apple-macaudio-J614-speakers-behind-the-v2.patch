@@ -1,0 +1,72 @@
+From c7784f0c6e7065254a9ff37aaf3bcd895d455b07 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Mon, 21 Dec 2026 10:31:36 +0100
+Subject: [PATCH 05/54] ASoC: apple: macaudio: J614: speakers behind the v2
+ lease only
+
+J614s shared macaudio_j616_cfg (since 0813d1eee442), which leaves the
+legacy "Speaker Volume Unlock" interface in place: any CAP_SYS_ADMIN
+process that selects it, holds ELEM_LOCK on the speaker volumes and pings
+within 250 ms runs the six amps at 0 dB with no protection model, and an
+unowned lease falls back to it after 30 s.
+
+Give the J614 its own copy of the J616 config with spk_v2_only set, as
+on the J716 and J773g. The card then binds in lease mode, the legacy
+controls are not exposed, and losing the owner never reverts to the
+unlock interface. Like those boards, every amp then also needs its
+apple,amp-dcblocker-config row from the boot loader, or the speaker link
+is dropped (fail safe).
+
+J616 is unchanged.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 99d0b1bab26e2d6dd13a61e7c4e4f7a34df27eaa)
+---
+ sound/soc/apple/macaudio.c | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/apple/macaudio.c b/sound/soc/apple/macaudio.c
+index dba0504ec5bf..eb6010aed80c 100644
+--- a/sound/soc/apple/macaudio.c
++++ b/sound/soc/apple/macaudio.c
+@@ -5294,6 +5294,30 @@ static struct macaudio_platform_cfg macaudio_j616_cfg = {
+ 	.tweeter_hpf_granted = true,
+ };
+ 
++/*
++ * J614s (Wallace): the J616s card, but only the v2 "Speaker Protection"
++ * lease may lift the speakers (spk_v2_only). This closes the legacy
++ * "Speaker Volume Unlock" path, which lets any root process run the amps at
++ * 0 dB with no protection model, and the 30 s fallback to it. Like the
++ * J716 and J773g, the speakers then also need each amp's DC-blocker row
++ * from the boot loader; without it they stay unbound.
++ */
++static struct macaudio_platform_cfg macaudio_j614_cfg = {
++	.enable_speakers = true,
++	.amp = AMP_SN012776,
++	.speakers = SPKR_2W1T,
++	.stereo = true,
++	.safe_vol = -20,
++	.fe_dai_names = { "j616-pcm-0", "j616-pcm-1", "j616-pcm-2" },
++	.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_CBC_CFC |
++		   SND_SOC_DAIFMT_GATED | SND_SOC_DAIFMT_NB_IF,
++	.secondary_bclk_ratio = 250,
++	.fe_cpu_is_platform = true,
++	.route_only_fes = BIT(0),
++	.tweeter_hpf_granted = true,
++	.spk_v2_only = true,
++};
++
+ /*
+  * J604 (T8132, MacBook Pro 14" M4): the J614s's six amps, two woofers and a
+  * tweeter per side, on all six playback and twelve sense slots of the same
+@@ -5512,7 +5536,7 @@ static const struct of_device_id macaudio_snd_device_id[]  = {
+ 	/* j604    -       cs42l84     -       the jack, a card of its own (AOP-fed) */
+ 	{ .compatible = "apple,j604-macaudio-jack", .data = &macaudio_j616_jack_cfg },
+ 	/* j614    AID34   sn012776    15      2x 2W+1T (AOP-fed; speakers off until bring-up) */
+-	{ .compatible = "apple,j614-macaudio", .data = &macaudio_j616_cfg },
++	{ .compatible = "apple,j614-macaudio", .data = &macaudio_j614_cfg },
+ 	/* j614    AID34   cs42l84     -       the jack, a card of its own (AOP-fed) */
+ 	{ .compatible = "apple,j614-macaudio-jack", .data = &macaudio_j616_jack_cfg },
+ 	/* j616    AID35   sn012776    15      2x 2W+1T (AOP-fed, one serializer) */
+

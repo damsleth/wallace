@@ -1,0 +1,17 @@
+# Up to kernel -8 cfg80211 is built in: it asks for regulatory.db before the root is mounted, and never retries. As a module it
+# finds the file itself, and may not be loaded yet. Before the
+# Wi-Fi daemons: a country hint from an association made earlier fails and is not repeated.
+[Unit]
+Description=Load regulatory.db into the built-in cfg80211 (missed before the root was mounted)
+After=local-fs.target
+Before=network-pre.target wpa_supplicant.service NetworkManager.service
+Wants=network-pre.target
+ConditionPathExists=/sys/module/cfg80211
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/iw reg reload
+
+[Install]
+WantedBy=multi-user.target

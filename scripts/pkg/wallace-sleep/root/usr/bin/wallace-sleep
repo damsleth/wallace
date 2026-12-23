@@ -1,0 +1,259 @@
+#!/bin/bash
+# wallace-sleep: suspend-to-idle (s2idle) on the J614s. On by default: the lid, the power key and "systemctl suspend" sleep.
+#
+#   wallace-sleep status           is sleep on, and if not, why
+#   wallace-sleep on | off         off lasts until "on", across boots
+#   wallace-sleep test [seconds]   about 2 minutes: alarm, a dry run, then one sleep of 20 to 110 s (default 30) that
+#                                  the alarm ends, with the watchdog armed. Changes nothing
+#   wallace-sleep key              for the power key: sleep if it may, else exit 1
+#
+# On means: suspend.target may start, and the lid and the power key sleep (logind). Off means: masked, and the lid only
+# locks. All of it lives in /run and is set at boot by wallace-sleep.service: off on a kernel or device tree without the
+# sleep parts.
+# Wakes: lid, power key, a key or a trackpad click, RTC alarm. Not USB, Wi-Fi or Bluetooth.
+# Nothing sleeps by idling, and hibernation stays masked. Test: scripts/t6040-test-wallace-sleep.sh (sets the prefix R).
+set -u
+R=${WALLACE_SLEEP_TESTROOT:-}
+ST=$R/var/lib/wallace RUN=$R/run/wallace-sleep
+DTB=$R/sys/firmware/devicetree/base PW=$R/sys/power
+WDT=$R/sys/module/apple_wdt/parameters/s2idle_timeout
+UNITS="sleep.target suspend.target"
+
+say() { echo "wallace-sleep: $*"; }
+die() { echo "${INVOCATION_ID:+<3>}wallace-sleep: $*" >&2; exit 1; }
+kmsg() { echo "WALLACE-SLEEP $*" > "$R/dev/kmsg"; }
+node_on() { local s=okay; [ -d "$DTB$1" ] || return 1; [ ! -e "$DTB$1/status" ] || s=$(tr -d '\0' < "$DTB$1/status"); [ "$s" = okay ]; }
+is_on() { [ -e "$RUN/on" ]; }
+stats() { cat "$PW/suspend_stats/$1"; }
+# The external display processors run through a sleep, also with nothing plugged in. In a domain without this property the
+# kernel cuts their power, which resets the Mac.
+keeps_displays() {
+    local d
+    for d in 502800000/power-controller@{348,498} 508300000/power-controller@{118,120,140,148}; do
+        [ -e "$DTB/power-management@$d/apple,sleep-wakeup-path" ] || return 1
+    done
+}
+# Why this kernel and device tree must not sleep at all; empty if they may.
+blocked() {
+    if [ "$(cat "$PW/mem_sleep" 2>/dev/null)" != "[s2idle]" ]; then echo "the kernel offers more than suspend-to-idle ($(cat "$PW/mem_sleep" 2>/dev/null))"
+    elif ! keeps_displays; then echo "this version of Wallace cannot sleep yet: its device tree cuts the power of display hardware that is still running, which can restart the Mac"
+    elif [ ! -e "$WDT" ] || [ ! -e "$R/sys/module/appledrm/parameters/sleep_power_off" ]; then echo "this kernel lacks Wallace's sleep support"
+    elif node_on /sleep-controller@502888000; then echo "the device tree enables the sleep controller"
+    elif node_on /power-management@502800000/power-controller@350; then echo "the device tree enables DISPEXT0_CPU"
+    elif tr ' ' '\n' < "$R/proc/cmdline" | grep -qxE 'systemd\.mask=(sleep|suspend)\.target'; then echo "the boot arguments mask it"
+    fi
+}
+
+rtc() { RTC=$(grep -lE "^apple-pmu-rtc( |$)" "$R"/sys/class/rtc/rtc*/name 2>/dev/null | head -1); RTC=${RTC%/name}; [ -n "$RTC" ]; }
+# The wake alarm's driver binds only on request, so that a boot that will not sleep leaves the PMU alone.
+bind_rtc() {
+    local d p=$R/sys/module/rtc_apple_pmu/parameters/bind
+    rtc && return 0
+    d=$(grep -l t6041-pmu-rtc "$R"/sys/bus/platform/devices/*/of_node/compatible 2>/dev/null | head -1); d=${d%/of_node/compatible}
+    [ -n "$d" ] && [ -e "$p" ] || return 1
+    echo 1 > "$p"; echo "${d##*/}" > "$R/sys/bus/platform/drivers/apple-pmu-rtc/bind"; echo 0 > "$p"
+    rtc
+}
+rtc_dev() { RTC_DEV=$(basename "$(readlink -f "$RTC/device")"); }
+
+# --no-block: wallace-sleep.service stands before logind, so that job would wait for the unit, and the unit for the job.
+reload() { [ -n "$R" ] && return; systemctl daemon-reload; ! systemctl -q is-active systemd-logind || systemctl --no-block reload systemd-logind; }
+enable() {
+    local u
+    bind_rtc || say "no wake alarm: its driver does not bind"
+    # Ahead of any mask in /etc, for this boot only. Not through the link to /dev/null that disable() leaves.
+    mkdir -p "$R/run/systemd/system.control" "$R/run/systemd/logind.conf.d" "$R/run/systemd/sleep.conf.d" "$RUN"
+    for u in $UNITS; do cp --remove-destination "$R/usr/lib/systemd/system/$u" "$R/run/systemd/system.control/$u"; done
+    printf '[Sleep]\nAllowSuspend=yes\nSuspendState=freeze\n' > "$R/run/systemd/sleep.conf.d/50-wallace-sleep.conf"
+    # Docked too: closing the lid sleeps with a display on HDMI as well.
+    printf '[Login]\nHandlePowerKey=suspend\nHandlePowerKeyLongPress=poweroff\nHandleSuspendKey=suspend\nHandleLidSwitch=suspend\nHandleLidSwitchExternalPower=suspend\nHandleLidSwitchDocked=suspend\n' \
+        > "$R/run/systemd/logind.conf.d/50-wallace-sleep.conf"
+    touch "$RUN/on"; reload
+}
+disable() {
+    local u
+    mkdir -p "$R/run/systemd/system.control" "$R/run/systemd/logind.conf.d"
+    for u in $UNITS; do ln -sfn /dev/null "$R/run/systemd/system.control/$u"; done
+    printf '[Login]\nHandleSuspendKey=ignore\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' \
+        > "$R/run/systemd/logind.conf.d/50-wallace-sleep.conf"
+    rm -f "$R/run/systemd/sleep.conf.d/50-wallace-sleep.conf" "$RUN/on"
+    reload
+}
+
+# A fault, in the kernel log of a sleep. A sleep that was only refused has none of these: see refusal().
+BADRE='co-processor has crashed|RTKit.*(crash|panic)|[Ff]irmware crash|Invalid AP power|not acknowledged|Sleep notice not answered|did not stop|did not restart|Wake notice not answered|Failed to send management message|buffer request for .* are live|ANS did not boot|nvme.*([Tt]ime(d)? ?out|reset|quarantin|I/O error)|not asserted after sleep|GPU fault|(aurora|asahi|agx).*(time(d)? ?out|fault)|SError|Oops|BUG:|Internal error|Kernel panic|WARNING:|Call trace|brcmfmac.*(fail|error|timeout)|apple-spmi.*(fault|parity|unexpected|does not empty)|cannot acknowledge RTC interrupt|failed to (suspend: error|resume)|[Ff]reezing.*(failed|abort)|DCP.*crash|axi_rd_err|flip_done timed out'
+since() { dmesg | awk -v m="WALLACE-SLEEP $1 begin" 'index($0, m) { b = ""; f = 1 } f { b = b $0 "\n" } END { printf "%s", b }'; }
+# The kernel's own line for a sleep that did not happen.
+refusal() { grep -E 'sleep refused|refusing .*sleep|suspend refused|not sleeping|refused event|not prepared for power transition|early wake event|failed to suspend|tasks refusing to freeze|another sleep' | sed 's/^\[[^]]*\] *//' | head -1; }
+
+notify() { # to the log and to whoever sits at the screen
+    local u
+    say "$1"
+    [ -z "$R" ] || return 0
+    u=$(loginctl list-users --no-legend | awk '$1 >= 1000 { print $1; exit }')
+    [ -z "$u" ] || runuser -u "$(id -un "$u")" -- env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus" \
+        timeout 3 notify-send -u critical "Sleep" "$1" 2>/dev/null || true
+}
+lock() {
+    local i
+    [ -z "$R" ] && pgrep -x niri >/dev/null || return 0
+    loginctl lock-sessions
+    for i in $(seq 30); do pgrep -x swaylock >/dev/null && return; sleep 0.1; done
+    say "no lock screen came up within 3 s (no password set?)"
+}
+
+# Before every sleep, while everything runs: the lock first. Nothing on PCI (Wi-Fi, Bluetooth) or USB may wake the Mac.
+pre() {
+    local w
+    lock
+    for w in $(find "$R/sys/devices" -path '*/power/wakeup' 2>/dev/null); do
+        [ "$(cat "$w" 2>/dev/null)" = enabled ] || continue
+        case $w in *smc*|*rtc*) ;; */pci*|*.usb/*) echo disabled > "$w" ;; esac
+    done
+    rm -f "$RUN/cycle"
+    [ ! -e "$RUN/testing" ] || return 0
+    kmsg "real begin"
+    mkdir -p "$RUN"; stats success > "$RUN/cycle"
+}
+
+# After every sleep, and after one that did not happen.
+post() {
+    local s log bad
+    [ -e "$RUN/cycle" ] || return 0
+    s=$(cat "$RUN/cycle"); rm -f "$RUN/cycle"
+    log=$(since real) bad=$(echo "$log" | grep -E "$BADRE" | head -3)
+    if [ -n "$bad" ]; then notify "The last sleep had a fault: $bad"
+    elif [ "$(stats success)" = "$s" ]; then notify "Did not sleep: $(echo "$log" | refusal || true)"
+    else say "slept and came back"; fi
+}
+
+# ---- the test, run as wallace-sleep-test@<seconds>.service so that a lost ssh session does not matter
+bad=0
+ok() { say "  ok    $*"; }
+no() { say "  FAIL  $*"; bad=1; }
+level() { case $(cat "$PW/pm_test") in *"[$1]"*|"$1") ;; *) return 1 ;; esac; }   # the kernel brackets it, the fake /sys does not
+irqs() { awk -v d="${RTC_DEV:?}" 'index($0, d) { s = 0; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) s += $i; print s }' "$R/proc/interrupts"; }
+outputs() { grep -lx connected "$R"/sys/class/drm/card*-*/status 2>/dev/null | sed 's,.*/card[0-9]*-,,; s,/status,,' | sort | tr '\n' ' '; }
+usbdevs() { cat "$R"/sys/bus/usb/devices/*-*/serial "$R"/sys/bus/usb/devices/*-*/idProduct 2>/dev/null | sort | tr '\n' ' '; }
+wifi() { cat "$R"/sys/class/ieee80211/*/device/net/*/operstate 2>/dev/null | head -1; }
+sound() { ls "$R/sys/class/sound" 2>/dev/null | tr '\n' ' '; }
+settle() { local i; for i in $(seq "$1"); do [ "$($2)" = "$3" ] && return 0; sleep 1; done; return 1; }  # <s> <command> <value>
+io() {
+    local f=$R/var/tmp/wallace-sleep.bin a b
+    dd if=/dev/urandom of="$f" bs=1M count=32 conv=fsync status=none && a=$(sha256sum < "$f") &&
+        echo 3 > "$R/proc/sys/vm/drop_caches" && b=$(sha256sum < "$f") && [ "$a" = "$b" ]
+    a=$?; rm -f "$f"; return $a
+}
+slept() { python3 -c 'import time; print(int(time.clock_gettime(time.CLOCK_BOOTTIME) - time.clock_gettime(time.CLOCK_MONOTONIC)))'; }
+hot() {
+    local t; for t in "$R"/sys/class/hwmon/hwmon*/temp*_input; do [ "$(cat "$t" 2>/dev/null || echo 0)" -ge 100000 ] 2>/dev/null && return 0; done
+    [ "$(cat "$R"/sys/class/power_supply/macsmc-battery/temp 2>/dev/null)" -ge 450 ] 2>/dev/null
+}
+
+# <name> <alarm seconds> <reset after, seconds> <level for pm_test, or none>: one armed cycle, then the checks
+cycle() {
+    local name=$1 secs=$2 lvl=$4 c a now rc s0 f0 i0 z0 out0 usb0 wifi0 snd0 t0 dt log n aop
+    say "$name"
+    s0=$(stats success) f0=$(stats fail) i0=$(irqs) out0=$(outputs) usb0=$(usbdevs) wifi0=$(wifi) snd0=$(sound) z0=$(slept)
+    echo "$name" > "$ST/sleep-testing"; kmsg "$name begin"; sync
+    echo "$lvl" > "$PW/pm_test"; level "$lvl" || { no "pm_test does not take $lvl"; return; }
+    echo "$3" > "$WDT"
+    c=$(timeout 5 cat "$PW/wakeup_count") || { no "a wake source stays active: $(dmesg | grep 'active wakeup source' | tail -1)"; echo 0 > "$WDT"; echo none > "$PW/pm_test"; return; }
+    echo 0 > "$RTC/wakealarm"; echo "+$secs" > "$RTC/wakealarm"
+    a=$(cat "$RTC/wakealarm") now=$(cat "$RTC/since_epoch")
+    if [ -z "$a" ] || [ $((a - now)) -lt $((secs - 2)) ] || [ "$(cat "$WDT")" != "$3" ] || ! echo "$c" > "$PW/wakeup_count"; then
+        echo 0 > "$RTC/wakealarm"; echo 0 > "$WDT"; echo none > "$PW/pm_test"
+        no "not armed (alarm '$a', reset '$(cat "$WDT")', or a wakeup event came in): nothing was suspended"; return
+    fi
+    t0=$(date +%s); echo freeze > "$PW/state"; rc=$?; dt=$(($(date +%s) - t0))
+    echo 0 > "$WDT"; echo none > "$PW/pm_test"; echo 0 > "$RTC/wakealarm"
+    kmsg "$name end rc=$rc"
+    log=$(since "$name")
+    [ $rc = 0 ] && ok "came back after $dt s" || no "the kernel did not sleep: $(echo "$log" | refusal)"
+    [ $(($(stats fail) - f0)) = 0 ] || no "suspend_stats/fail went up: $(stats last_failed_dev)"
+    [ $(($(irqs) - i0)) -ge 1 ] && ok "the alarm fired" || no "the alarm did not fire"
+    if [ "$lvl" = none ]; then
+        [ $(($(stats success) - s0)) = 1 ] && ok "one sleep" || no "suspend_stats/success moved by $(($(stats success) - s0))"
+        n=$(($(slept) - z0)); [ $n -ge $((secs - 10)) ] && ok "timekeeping was stopped for $n s" || no "timekeeping was stopped for $n s only: something else woke it (irq $(cat "$PW/pm_wakeup_irq" 2>/dev/null))"
+    elif [ $dt -ge 14 ]; then no "the alarm did not end the dry run"; fi
+    n=$(echo "$log" | grep -E "$BADRE" | head -5); [ -n "$log" ] || n="the test's marker is not in the kernel log"; [ -z "$n" ] && ok "no error in the kernel log" || { no "kernel log:"; echo "$n"; }
+    aop=$(echo "$log" | grep -oE '\.aop: RTKit: AP power state transition: .*' | sed 's/.*: //' | tr '\n' ';')
+    [ "$aop" = "0x20 -> 0x201;0x201 -> 0x20;" ] && ok "AOP slept and woke once" || no "AOP power states: '${aop:-none}'"
+    settle 45 wifi "$wifi0" && ok "Wi-Fi $wifi0" || no "Wi-Fi was $wifi0, is $(wifi)"
+    settle 15 outputs "$out0" && ok "displays: $out0" || no "displays were '$out0', are '$(outputs)'"
+    settle 15 usbdevs "$usb0" && ok "USB devices as before" || no "USB devices changed"
+    [ "$(sound)" = "$snd0" ] && ok "sound cards as before" || no "sound cards changed"
+    io && ok "disk write and read back" || no "disk write or read back"
+}
+
+run_test() {  # <seconds>, as root in the unit
+    local s=$1 why i0 i
+    why=$(blocked); [ -z "$why" ] || die "no test: $why"
+    mkdir -p "$ST" "$RUN"
+    [ ! -e "$RUN/failed" ] || die "a test failed in this boot: restart before the next one"
+    hot && die "too hot"
+    level none || die "no pm_test in this kernel, or one is running"
+    bind_rtc || die "the wake alarm's driver does not bind (dmesg | grep pmu-rtc)"
+    rtc_dev
+    [ "$(cat "$RTC/device/power/wakeup")" = enabled ] || die "the wake alarm may not wake the system"
+    trap 'echo 0 > "$WDT"; echo none > "$PW/pm_test"; echo 0 > "$RTC/wakealarm"; echo 5 > "$R/sys/module/suspend/parameters/pm_test_delay"' EXIT
+    echo 'file rtkit.c format "AP power state transition" +p' > "$R/sys/kernel/debug/dynamic_debug/control"
+    echo 1 > "$PW/pm_debug_messages"
+    say "1 of 3: the alarm, awake"
+    i0=$(irqs); echo 0 > "$RTC/wakealarm"; echo +5 > "$RTC/wakealarm"
+    for i in $(seq 12); do [ "$(irqs)" = "$i0" ] || break; sleep 1; done
+    [ "$(irqs)" != "$i0" ] && ok "it fired" || no "it did not fire"
+    # The dry run suspends every device and comes back by itself after 15 s; the alarm at +8 s must end it earlier.
+    if [ $bad = 0 ]; then echo 15 > "$R/sys/module/suspend/parameters/pm_test_delay"; cycle "2 of 3: dry run" 8 90 platform; fi
+    [ $bad = 0 ] && cycle "3 of 3: sleep for $s s" "$s" $((s + 60)) none
+    rm -f "$ST/sleep-testing"; echo 0 > "$PW/pm_debug_messages"
+    if [ $bad != 0 ]; then touch "$RUN/failed"; die "FAILED. Restart before you do anything that matters, and keep: journalctl -b -k, journalctl -b -u 'wallace-sleep-test@*'"; fi
+    say "PASSED"
+}
+
+[ -n "$R" ] || [ "${1:-status}" = status ] || [ "${1:-}" = key ] || [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+case ${1:-status} in
+status)
+    why=$(blocked)
+    if is_on; then say "on: lid, power key and \"systemctl suspend\" sleep"
+    elif [ -n "$why" ]; then say "off: $why"
+    elif [ -e "$ST/sleep-off" ]; then say "off: turned off (wallace-sleep on)"
+    else say "off"; fi
+    for c in "$R"/sys/class/typec/port*/contaminant; do
+        p=${c%/contaminant}; p=${p##*/}
+        case $(cat "$c" 2>/dev/null) in
+            unknown) say "USB-C $p: no result from the liquid detection, so the port is held down; the Mac sleeps all the same" ;;
+            liquid) say "USB-C $p: LIQUID detected, the port is off: unplug and dry it" ;;
+        esac
+    done
+    [ ! -e "$ST/sleep-hung" ] || say "did not come back, and was reset or switched off: $(cat "$ST/sleep-hung")"
+    say "sleeps since the boot: $(stats success), failed: $(stats fail)" ;;
+boot)
+    if [ -e "$ST/sleep-testing" ]; then
+        mv "$ST/sleep-testing" "$ST/sleep-hung"
+        say "did not come back, and was reset or switched off: $(cat "$ST/sleep-hung")"
+    fi
+    why=$(blocked)
+    if [ -z "$why" ] && [ ! -e "$ST/sleep-off" ]; then enable; else disable; fi
+    "$0" status ;;
+on)
+    why=$(blocked); [ -z "$why" ] || die "$why"
+    rm -f "$ST/sleep-off"; enable; say "on" ;;
+off) mkdir -p "$ST"; touch "$ST/sleep-off"; disable; say "off until \"wallace-sleep on\"" ;;
+key) is_on && systemctl suspend ;;
+pre) pre ;;
+post) post ;;
+run-test) run_test "$2" ;;
+test)
+    s=${2:-30}
+    case $s in *[!0-9]*) die "seconds must be a number" ;; esac
+    [ "$s" -ge 20 ] && [ "$s" -le 110 ] || die "20 to 110 seconds"
+    why=$(blocked); [ -z "$why" ] || die "no test: $why"
+    say "about two minutes; the screen goes dark twice. Do not touch the Mac or its lid."
+    say "If it hangs, it resets by itself within $((s + 60)) s of going dark, and what is not saved is lost."
+    rm -f "$ST/sleep-hung"; mkdir -p "$RUN"; t0=$(date +%s)
+    touch "$RUN/testing"; systemctl start "wallace-sleep-test@$s.service"; rc=$?; rm -f "$RUN/testing"
+    journalctl -b -u "wallace-sleep-test@$s.service" -o cat --since "@$t0" --no-pager | grep -vE '^(Starting|Finished|Failed|wallace-sleep-test@)'
+    [ $rc = 0 ] ;;
+*) sed -n '4,8p' "$0" | sed 's/^# *//'; exit 2 ;;
+esac

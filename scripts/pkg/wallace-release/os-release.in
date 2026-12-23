@@ -1,0 +1,10 @@
+NAME="Wallace Linux"
+PRETTY_NAME="Wallace Linux"
+ID=wallace
+ID_LIKE="arch archarm"
+VERSION_ID=@VERSION@
+BUILD_ID=@BUILD@
+ANSI_COLOR="38;2;0;168;143"
+HOME_URL="https://github.com/damsleth/wallace"
+DOCUMENTATION_URL="https://github.com/damsleth/wallace"
+LOGO=wallace

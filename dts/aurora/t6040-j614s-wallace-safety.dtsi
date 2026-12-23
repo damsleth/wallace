@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Wallace safety include for the 14" MacBook Pro with M4 Pro (J614s).
+ * Include it last, after Aurora's t6040-j614s.dts. Written against aurora-7.3.0-beta3.1.
+ *
+ * It turns off what Aurora enables by default and Wallace may not touch: a wrong write there can damage the Mac, or changes
+ * something that a restart does not bring back. Nothing here is a feature switch. The class is given with each item:
+ *   2a power chips: voltages, fuses, boot stage     2b firmware, start-up settings, Secure Enclave
+ *   2c battery, charging, fans, USB-C power         2d macOS's volumes and their keys
+ *   2e a register or key that nobody has identified
+ * scripts/wallace-kernel-defaults-check.py tests a BUILT dtb and .config against the same list: change both together.
+ *
+ * The right-hand USB-C port (hpm2) is on, a deliberate exception: a USB stick has run on it.
+ */
+
+/*
+ * 2a, 2e: deep sleep. The driver writes the PMU's boot stage and go-hib over SPMI by raw MMIO, past our SPMI gate.
+ * apple,sleep-pmvc is the SMC's VDD_CIO rail mask; apple,sleep-wake-type writes WKTP = 2, which changes the SMC's fan
+ * policy. Without the controller both are unused; they go too.
+ */
+&t6040_sleep { status = "disabled"; };
+
+&smc {
+	/delete-property/ apple,sleep-pmvc;
+	/delete-property/ apple,sleep-wake-type;
+};
+
+/* 2b, 2d: SEP and Touch ID. apple_sep enables &sep and its DART by itself when it loads, so blacklist it as well. */
+&sep { status = "disabled"; };
+&sep_mbox { status = "disabled"; };
+&mesa { status = "disabled"; };
+&spi2 { status = "disabled"; };
+
+/* 2b: the boot NOR (iBoot, system NVRAM). */
+&qspi { status = "disabled"; };
+
+/*
+ * Coil damage. The -30 dB cap is confirmed in the built kernel; the speakers stay off until a test on this path has
+ * passed. The jack is a separate card.
+ */
+&sound { status = "disabled"; };
+
+/* 2c: the left-hand ports (hpm0 is also the debug tether) and MagSafe, all on this bus. */
+&nub_spmi_a0 { status = "disabled"; };
+&hpm0 { status = "disabled"; };
+&hpm1 { status = "disabled"; };
+&hpm5 { status = "disabled"; };
+
+/* 2c: no role swaps from sysfs on the right-hand port. */
+&hpm2 {
+	apple,no-data-role-swap;
+	apple,no-power-role-swap;
+};
+
+/*
+ * 2e: SPMI buses with unidentified devices. aop_spmi0 has the radio PMU and the NFC controller with its secure
+ * element, and Aurora has a driver for the latter. nub_spmi1 and nub_spmi2 are the second and third main PMU (2a).
+ */
+&aop_spmi0 { status = "disabled"; };
+&nub_spmi3 { status = "disabled"; };
+&nub_spmi4 { status = "disabled"; };
+&nub_spmi1 { status = "disabled"; };
+&nub_spmi2 { status = "disabled"; };
+
+/*
+ * 2e: the lowercase gpXX keys. The probe asks the SMC for the mode of each one with a "read with payload", which no Wallace
+ * boot has done. Only the NFC controller uses them, and that is off (aop_spmi0). The gPXX keys, smc_gpio, stay on.
+ */
+&smc_gpio_low { status = "disabled"; };
+
+/* None of the classes: the PMU's own alarm clock is identified. Kept off as on every Wallace boot so far. */
+&pmu_rtc { status = "disabled"; };
+
+/* 2c: fans are read-only. */
+&smc_hwmon {
+	fan-f0ac {
+		/delete-property/ apple,fan-target;
+		/delete-property/ apple,fan-mode;
+		/delete-property/ apple,fan-manual-control;
+	};
+
+	fan-f1ac {
+		/delete-property/ apple,fan-target;
+		/delete-property/ apple,fan-mode;
+		/delete-property/ apple,fan-manual-control;
+	};
+};
+
+/* 2c, 2e: with this phandle a platform-profile change writes SMC zETM (High Power and Low Power mode). */
+&clpc { /delete-property/ apple,smc; };
+
+/* 2e: "reconfig" (reset routing) and "deadline" (the SMC's AP deadline) are not identified. The watchdog works without. */
+&wdt {
+	reg = <0x5 0x0836c000 0x0 0x4000>;
+	/delete-property/ reg-names;
+};
+
+/*
+ * 2a: the video decoder raises a PMC rail floor (a lowest voltage). With the node off, the power controller's sync_state()
+ * would switch its domain off, which needs the axi2af sequence described below: always-on keeps the domain as it is.
+ */
+#include "t6040-j614s-avd-off.dtsi"
+&ps_avd_sys { apple,always-on; };
+
+/*
+ * JPG and VENC0_SYS are two of the 15 domains that Linux may only switch with the axi2af bridge sequence.
+ * beta3.1 has it for T8132 only (apple,bridge-link), and
+ * these IOMMUs switch the domains at probe. Only the JPEG and encoder nodes use them, and those have no driver.
+ */
+&jpeg0_dart { status = "disabled"; };
+&jpeg1_dart { status = "disabled"; };
+&ave0_dart0 { status = "disabled"; };
+&ave0_dart1 { status = "disabled"; };
+&ps_jpg { status = "disabled"; };
+
+/* These two power states must never be touched. Off in the tag; stated so it stays so. */
+&ps_dispext0_cpu { status = "disabled"; };
+&ps_dispext1_cpu { status = "disabled"; };
+
+/*
+ * Thermal zones: Aurora throttles the CPU at 115 C and powers off at 125 C (GPU zones: 101 and 118), above the 100 C at
+ * which we stop a test. Our trips: CPU 70, 92, 96 hot, 105 critical; GPU 80, 92, 115 critical (the file says why).
+ */
+#include "t6040-j614s-wallace-e7-thermal-zones.dtsi"

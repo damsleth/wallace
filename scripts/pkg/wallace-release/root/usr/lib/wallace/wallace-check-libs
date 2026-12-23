@@ -1,0 +1,12 @@
+#!/bin/sh
+# Do the packages from [wallace] still find every shared library? They are built apart from Arch Linux ARM, which can move
+# a library's version in any update (libdisplay-info did on 2026-12-20). Prints what is missing; exit 1 then.
+# Used by "wallace update" and by the root builder's gate, and by "wallace software" with the names of other packages.
+# A program may load what lies beside it by itself (Firefox does).
+bad=$(for p in ${*:-$(pacman -Slq wallace 2>/dev/null)}; do
+    pacman -Qlq "$p" 2>/dev/null | grep -E '^/usr/(bin|lib)/.*[^/]$' | while read -r f; do
+        [ -L "$f" ] || [ ! -f "$f" ] || [ "$(head -c 4 "$f" | tr -d '\0')" != "$(printf '\177ELF')" ] ||
+            LD_LIBRARY_PATH=${f%/*} ldd "$f" 2>&1 | sed -n "s|^[[:space:]]*\(.*\) => not found|$p: $f needs \1|p; s|.*: version .\(.*\). not found.*|$p: $f needs \1|p"
+    done
+done | sort -u)
+[ -z "$bad" ] || { echo "$bad"; exit 1; }

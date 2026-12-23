@@ -1,0 +1,9 @@
+post_install() {
+    if [[ -s /etc/pacman.d/gnupg/pubring.gpg || -s /etc/pacman.d/gnupg/pubring.kbx ]]; then
+        pacman-key --populate wallace
+    fi
+}
+
+post_upgrade() {
+    post_install
+}

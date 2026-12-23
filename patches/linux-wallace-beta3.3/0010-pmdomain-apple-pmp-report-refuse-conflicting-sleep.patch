@@ -1,0 +1,49 @@
+From a3a589118bf3807edaba749a40fafe0682a1d846 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 8 Nov 2026 17:57:48 +0000
+Subject: [PATCH 10/54] pmdomain: apple: pmp-report: refuse conflicting sleep
+ policies, log sleep-retained
+
+Refuse an entry with both apple,sleep-retained and apple,release-for-sleep
+at probe, as pmgr-pwrstate refuses conflicting power policies. Log each
+sleep-retained entry once ("pmp-report: %s kept on for system sleep"):
+the string doubles as a marker in the image that a kernel
+honours the property, since a DTB that sets it on an older kernel would
+be ignored silently.
+
+Port onto Aurora aurora-edge-20261217-1238 (83a914b8): the same two checks in the moved probe.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 67a6fea74d63a978aafbe415fdb6fe79c15a2b90)
+(cherry picked from commit 0b5b2068dc4506c2ada4fc1079594df139c1c589)
+---
+ drivers/pmdomain/apple/pmp-report.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/pmdomain/apple/pmp-report.c b/drivers/pmdomain/apple/pmp-report.c
+index 3afd0c3e19a9..03de4a7b6433 100644
+--- a/drivers/pmdomain/apple/pmp-report.c
++++ b/drivers/pmdomain/apple/pmp-report.c
+@@ -3832,6 +3832,10 @@ static int apple_pmp_report_entry_probe(struct platform_device *pdev)
+ 		ent->sleep_release = false;
+ 	}
+ 	ent->sleep_retained = of_property_read_bool(node, "apple,sleep-retained");
++	if (ent->sleep_retained && ent->sleep_release) {
++		ret = dev_err_probe(dev, -EINVAL, "conflicting sleep policy\n");
++		goto err_free;
++	}
+ 	ret = apple_pmp_report_parse_dvfs(dev, rep, ent);
+ 	if (ret)
+ 		goto err_free;
+@@ -3858,6 +3862,10 @@ static int apple_pmp_report_entry_probe(struct platform_device *pdev)
+ 		spin_unlock_irqrestore(&rep->lock, flags);
+ 	}
+ 
++	/* Also the marker in the Image that this kernel honours the property. */
++	if (ent->sleep_retained)
++		dev_info(dev, "pmp-report: %s kept on for system sleep\n", ent->genpd.name);
++
+ 	if (of_property_read_bool(node, "apple,always-on")) {
+ 		bool defer_ack = of_property_read_bool(node, "apple,defer-startup-ack");
+ 
+

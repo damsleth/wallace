@@ -1,0 +1,426 @@
+From 433c8ccb7387d93b0b586757caacdc557e1dfb53 Mon Sep 17 00:00:00 2001
+From: shaxhub <69091780+shaxhub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 06:24:57 +0200
+Subject: [PATCH 49/54] drm/asahi: g16: log retire_oldest fail-stops and
+ propagate to Shared
+
+Firmware::retire_oldest() has eight invariant fail-stop branches that called
+self.fail_stop(error, done) without logging which check failed and returned
+() to retire_once(). Because self.fail_stop() drains self.engine.flights,
+retire_once() broke out of its loop and returned Ok(true), so neither
+poll_step() nor submit_locked() invoked Shared::fail_stop().
+
+As a result, shared.crashed and shared.wedged stayed false, the DRM wedged
+uevent and 'GPU unusable until reboot' log were never emitted, and newly
+spawned clients continued creating VMs and submitting until Firmware::enqueue()
+rejected them at g16/job.rs:289.
+
+Log the failing retirement invariant via dev_err! before each fail-stop in
+retire_oldest() and return Err(error) from retire_once() whenever
+self.recovery.failed() is set so both poll_step() and submit_locked()
+propagate the failure into Shared::fail_stop().
+
+Signed-off-by: shaxhub <69091780+shaxhub@users.noreply.github.com>
+(cherry picked from commit 7cfc11a4b917205cc4a2ea256bbe1bb5f39c2d7e)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+---
+ drivers/gpu/drm/asahi/g16/poll.rs             | 102 ++++++++++++
+ .../drivers/gpu/asahi-m4/test-poll-retire.py  | 152 +++++++++++++++++-
+ 2 files changed, 253 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/asahi/g16/poll.rs b/drivers/gpu/drm/asahi/g16/poll.rs
+index c7cb40d7db0f..42eb4c06f0b6 100644
+--- a/drivers/gpu/drm/asahi/g16/poll.rs
++++ b/drivers/gpu/drm/asahi/g16/poll.rs
+@@ -1048,6 +1048,9 @@ impl Firmware {
+         while let Ok(Some((index, receipt))) = ret {
+             let outcome = self.retire_outcome_at(index, receipt);
+             self.retire_oldest(index, receipt, outcome, done);
++            if let Some(error) = self.recovery.failed() {
++                return Err(error);
++            }
+             retired_any = true;
+             if self.engine.flights.is_empty() {
+                 break;
+@@ -1748,6 +1751,15 @@ impl Firmware {
+                 self.pools.stats.released,
+             );
+             if let Err(error) = self.slots.retire(&mut f.claims) {
++                dev_err!(
++                    self.graph.dev.as_ref(),
++                    "G16: retirement slot-ledger failure ({:?}, computes={}, renders={}, pipe={}, pair={})\n",
++                    error,
++                    f.computes,
++                    f.renders,
++                    f.compute_pipe,
++                    f.render_pair
++                );
+                 self.slots.quarantine(&mut f.claims);
+                 self.sync_quarantine_hints();
+                 self.retain(&f.job);
+@@ -1800,6 +1812,14 @@ impl Firmware {
+                     )
+                 });
+                 if let Err(error) = committed {
++                    dev_err!(
++                        self.graph.dev.as_ref(),
++                        "G16: retirement PB-ledger failure ({:?}, pb_slot={}, renders={}, pair={})\n",
++                        error,
++                        f.pb_slot,
++                        f.renders,
++                        f.render_pair
++                    );
+                     self.retain(&f.job);
+                     complete(done, &f.job, Err(error));
+                     for j2 in f.group.iter() {
+@@ -1851,6 +1871,14 @@ impl Firmware {
+             Ok(())
+         })();
+         if let Err(error) = retired_ok {
++            dev_err!(
++                self.graph.dev.as_ref(),
++                "G16: retirement receipt-accounting failure ({:?}, first={}, count={}, group={})\n",
++                error,
++                f.first,
++                f.count,
++                f.group.len()
++            );
+             self.retain(&f.job);
+             complete(done, &f.job, Err(error));
+             for j2 in f.group.iter() {
+@@ -1869,6 +1897,13 @@ impl Firmware {
+         }
+         if result.is_ok() {
+             if let Err(error) = self.publish_timestamps(&f, &timestamp_claims) {
++                dev_err!(
++                    self.graph.dev.as_ref(),
++                    "G16: retirement timestamp-publish failure ({:?}, computes={}, renders={})\n",
++                    error,
++                    f.computes,
++                    f.renders
++                );
+                 self.retain(&f.job);
+                 complete(done, &f.job, Err(error));
+                 for j2 in f.group.iter() {
+@@ -1883,6 +1918,34 @@ impl Firmware {
+             // receipt and owner-ledger retirement succeeded. No callbacks or allocations.
+             for index in f.first..f.first + f.count {
+                 if let Err(error) = f.job.command_retired(index as u32) {
++                    let (engine, seq) = f
++                        .job
++                        .command_order(index as u32)
++                        .map_or((usize::MAX, 0), |o| (o.engine, o.sequence));
++                    let completed = f
++                        .job
++                        .queue
++                        .completed
++                        .get(engine)
++                        .map_or(0, |v| v.load(Ordering::Acquire));
++                    let published = f
++                        .job
++                        .queue
++                        .published
++                        .get(engine)
++                        .map_or(0, |v| v.load(Ordering::Acquire));
++                    let ooo = f.job.queue.compute_ooo.load(Ordering::Acquire);
++                    dev_err!(
++                        self.graph.dev.as_ref(),
++                        "G16: retirement command-ordinal failure ({:?}, engine={}, seq={}, completed={}, published={}, compute_ooo={:#x}, pipe={})\n",
++                        error,
++                        engine,
++                        seq,
++                        completed,
++                        published,
++                        ooo,
++                        f.compute_pipe
++                    );
+                     self.retain(&f.job);
+                     complete(done, &f.job, Err(error));
+                     for j2 in f.group.iter() {
+@@ -1897,6 +1960,31 @@ impl Firmware {
+             for j2 in f.group.iter() {
+                 for index in 0..j2.progress.count() {
+                     if let Err(error) = j2.command_retired(index) {
++                        let (engine, seq) = j2
++                            .command_order(index)
++                            .map_or((usize::MAX, 0), |o| (o.engine, o.sequence));
++                        let completed = j2
++                            .queue
++                            .completed
++                            .get(engine)
++                            .map_or(0, |v| v.load(Ordering::Acquire));
++                        let published = j2
++                            .queue
++                            .published
++                            .get(engine)
++                            .map_or(0, |v| v.load(Ordering::Acquire));
++                        let ooo = j2.queue.compute_ooo.load(Ordering::Acquire);
++                        dev_err!(
++                            self.graph.dev.as_ref(),
++                            "G16: retirement horizon command-ordinal failure ({:?}, engine={}, seq={}, completed={}, published={}, compute_ooo={:#x}, pipe={})\n",
++                            error,
++                            engine,
++                            seq,
++                            completed,
++                            published,
++                            ooo,
++                            f.compute_pipe
++                        );
+                         self.retain(&f.job);
+                         complete(done, &f.job, Err(error));
+                         for j3 in f.group.iter() {
+@@ -1976,6 +2064,13 @@ impl Firmware {
+                     && other.group.iter().all(|member| !Arc::ptr_eq(member, &job))
+             }) {
+                 if let Err(proof_error) = job.mark_terminal_retired() {
++                    dev_err!(
++                        self.graph.dev.as_ref(),
++                        "G16: retirement terminal-proof failure ({:?}, sent={}, next={})\n",
++                        proof_error,
++                        job.progress.sent(),
++                        job.progress.next()
++                    );
+                     self.retain(&job);
+                     complete(done, &job, Err(proof_error));
+                     for j2 in f.group.iter() {
+@@ -2011,6 +2106,13 @@ impl Firmware {
+                             && other.group.iter().all(|member| !Arc::ptr_eq(member, j2))
+                     }) {
+                         if let Err(proof_error) = j2.mark_terminal_retired() {
++                            dev_err!(
++                                self.graph.dev.as_ref(),
++                                "G16: retirement horizon terminal-proof failure ({:?}, sent={}, next={})\n",
++                                proof_error,
++                                j2.progress.sent(),
++                                j2.progress.next()
++                            );
+                             self.retain(j2);
+                             complete(done, j2, Err(proof_error));
+                             self.fail_stop(proof_error, done);
+diff --git a/tools/testing/selftests/drivers/gpu/asahi-m4/test-poll-retire.py b/tools/testing/selftests/drivers/gpu/asahi-m4/test-poll-retire.py
+index 1fbcd015cd59..90079dc55bcf 100755
+--- a/tools/testing/selftests/drivers/gpu/asahi-m4/test-poll-retire.py
++++ b/tools/testing/selftests/drivers/gpu/asahi-m4/test-poll-retire.py
+@@ -139,6 +139,7 @@ def item(declaration, text=source):
+ }
+ #[derive(Default)]
+ struct Prof {
++    drain_ns: u64,
+     retire_ns: u64,
+     polls: u64,
+     poll_ns: u64,
+@@ -225,6 +226,8 @@ def item(declaration, text=source):
+     rearm_after_calls: Cell<u32>,
+     last_rearm_us: Cell<u32>,
+     poll_now_calls: Cell<u32>,
++    fail_stop_calls: Cell<u32>,
++    last_fail_stop: Cell<Option<Error>>,
+ }
+ impl Shared {
+     fn new() -> Arc<Self> {
+@@ -239,6 +242,8 @@ def item(declaration, text=source):
+             rearm_after_calls: Cell::new(0),
+             last_rearm_us: Cell::new(0),
+             poll_now_calls: Cell::new(0),
++            fail_stop_calls: Cell::new(0),
++            last_fail_stop: Cell::new(None),
+         })
+     }
+     fn rearm_us(&self, soon: bool) -> u32 {
+@@ -260,7 +265,10 @@ def item(declaration, text=source):
+     fn arm_idle_power_poll(&self, _firmware: &Firmware) {
+         self.idle_power_polls.set(self.idle_power_polls.get() + 1);
+     }
+-    fn fail_stop(&self, _e: Error) {}
++    fn fail_stop(&self, e: Error) {
++        self.fail_stop_calls.set(self.fail_stop_calls.get() + 1);
++        self.last_fail_stop.set(Some(e));
++    }
+     __SUBMIT_LOCKED__
+ }
+ 
+@@ -326,6 +334,7 @@ def item(declaration, text=source):
+     last_aux_drain_ns: u64,
+     // Test script knobs for retire_once / publish / housekeeping observation.
+     retire_on_call: bool,
++    retire_fail_stop: Option<Error>,
+     unfreeze_on_hang_check: bool,
+     drain_stage_delta: u32,
+     drain_stats_delta: u32,
+@@ -379,6 +388,7 @@ def item(declaration, text=source):
+             last_housekeeping_ns: 0,
+             last_aux_drain_ns: 0,
+             retire_on_call: false,
++            retire_fail_stop: None,
+             unfreeze_on_hang_check: false,
+             drain_stage_delta: 0,
+             drain_stats_delta: 0,
+@@ -441,6 +451,11 @@ def item(declaration, text=source):
+         self.events.stats_events += self.drain_stats_delta;
+         self.events.fs_events += self.drain_fs_delta;
+         self.events.compute_events += self.drain_compute_delta;
++        if let Some(error) = self.retire_fail_stop.take() {
++            self.engine.flights.clear();
++            self.fail_stop(error, done);
++            return Err(error);
++        }
+         if self.retire_on_call && !self.engine.flights.is_empty() {
+             self.engine.flights.remove(0);
+             done.push(1);
+@@ -2031,6 +2046,136 @@ def item(declaration, text=source):
+         }
+     }
+ }
++
++mod retire_once_fail_stop_test {
++    use super::*;
++
++    const EIO: Error = Error(-5);
++
++    struct RetireHarness {
++        engine: Engine,
++        recovery: Recovery,
++        retired_queue: Vec<(usize, u32)>,
++        fail_on_retire: Option<Error>,
++    }
++    impl RetireHarness {
++        fn new(fail_on_retire: Option<Error>) -> Self {
++            Self {
++                engine: Engine {
++                    shared: None,
++                    flights: vec![Flight {
++                        computes: 1,
++                        compute_pipe: 0,
++                        renders: 0,
++                        render_pair: 0,
++                        target: 1,
++                        fs_target: 0,
++                    }],
++                    pending: vec![],
++                    target: [0; hw::sizes::COMPUTE_PIPES],
++                    fs_target: [0; hw::sizes::RENDER_PAIRS],
++                    chan_wait: false,
++                    slot_wait: false,
++                    short_repoll: false,
++                    housekeeping_owed: false,
++                    held_wait: false,
++                    coalesce_deadline_ns: 0,
++                    frozen: false,
++                    stats: Stats::default(),
++                    prof: Prof::default(),
++                },
++                recovery: Recovery::default(),
++                retired_queue: vec![(0, 1)],
++                fail_on_retire,
++            }
++        }
++        fn drain_events_and_stats(&mut self) -> Result {
++            Ok(())
++        }
++        fn recovery_pending(&self) -> Result<bool> {
++            Ok(false)
++        }
++        fn check_hangs(&mut self, _done: &mut Completions) -> Result {
++            Ok(())
++        }
++        fn retired_flight_classes(
++            &mut self,
++            _check_compute: &mut [bool; hw::sizes::COMPUTE_PIPES],
++            _check_render: &mut [bool; hw::sizes::RENDER_PAIRS],
++        ) -> Result<Option<(usize, u32)>> {
++            Ok(self.retired_queue.pop())
++        }
++        fn retire_outcome_at(&self, _index: usize, _receipt: u32) -> Result {
++            Ok(())
++        }
++        fn retire_oldest(
++            &mut self,
++            index: usize,
++            _receipt: u32,
++            _outcome: Result,
++            _done: &mut Completions,
++        ) {
++            if let Some(error) = self.fail_on_retire.take() {
++                self.engine.flights.clear();
++                self.recovery.failed = Some(error);
++                self.engine.frozen = true;
++            } else if index < self.engine.flights.len() {
++                self.engine.flights.remove(index);
++            }
++        }
++        __RETIRE_ONCE__
++    }
++
++    #[test]
++    fn retire_once_propagates_retire_oldest_fail_stop_to_poll_and_submit() {
++        let mut h = RetireHarness::new(Some(EIO));
++        let mut done = vec![];
++        assert_eq!(h.retire_once(&mut done), Err(EIO));
++        assert_eq!(h.recovery.failed(), Some(EIO));
++
++        // poll_step() returns Err(EIO) so run_poll() calls Shared::fail_stop().
++        let mut fw = Firmware::new();
++        fw.engine.flights.push(Flight {
++            computes: 1,
++            compute_pipe: 0,
++            renders: 0,
++            render_pair: 0,
++            target: 1,
++            fs_target: 0,
++        });
++        fw.retire_fail_stop = Some(EIO);
++        let (mut retry_tail, mut hk_deferred, mut done) = (false, false, vec![]);
++        CLOCK.with(|c| c.set(1_000_000));
++        assert_eq!(
++            fw.poll_step(true, 0, &mut retry_tail, &mut hk_deferred, &mut done),
++            Err(EIO)
++        );
++        assert_eq!(fw.publish_checked_calls, 0);
++
++        // submit_locked() catches Err(EIO) from retire_once() and calls Shared::fail_stop().
++        let shared = Shared::new();
++        let mut fw2 = Firmware::new();
++        fw2.engine.flights.push(Flight {
++            computes: 1,
++            compute_pipe: 0,
++            renders: 0,
++            render_pair: 0,
++            target: 1,
++            fs_target: 0,
++        });
++        fw2.retire_fail_stop = Some(EIO);
++        shared.evented.store(true, Ordering::Release);
++        let mut done2 = vec![];
++        CLOCK.with(|c| c.set(2_000_000));
++        assert_eq!(
++            shared.submit_locked(&mut fw2, Arc::new(Job { id: 99 }), &mut done2),
++            Ok(())
++        );
++        assert_eq!(shared.fail_stop_calls.get(), 1);
++        assert_eq!(shared.last_fail_stop.get(), Some(EIO));
++        assert_eq!(fw2.publish_checked_calls, 0);
++    }
++}
+ '''
+ 
+ harness = harness.replace(
+@@ -2039,6 +2184,7 @@ def item(declaration, text=source):
+ 
+ for token, decl in {
+     '__SUBMIT_LOCKED__': 'fn submit_locked(',
++    '__RETIRE_ONCE__': 'pub(crate) fn retire_once(',
+     '__RECLAIM_CLOSED_VM_SLOTS__': 'pub(crate) fn reclaim_closed_vm_slots(',
+     '__POLL_STEP__': 'pub(crate) fn poll_step(',
+     '__RUN_HOUSEKEEPING__': 'pub(crate) fn run_housekeeping(',
+@@ -2053,6 +2199,10 @@ def item(declaration, text=source):
+ }.items():
+     harness = harness.replace(token, item(decl).replace('super::hw::', 'hw::'))
+ harness = harness.replace('__NOTE_FLIGHT_US__', item('pub(crate) fn note_flight_us(', mod_source))
++retire_oldest_src = item('pub(crate) fn retire_oldest(')
++assert retire_oldest_src.count('self.fail_stop(') == retire_oldest_src.count('dev_err!('), (
++    'every fail_stop path in retire_oldest() must log a dev_err! diagnostic'
++)
+ for token, decl in {
+     '__EVENT_DRAIN__': 'pub(crate) fn drain(',
+     '__EVENT_DRAIN_STATS__': 'pub(crate) fn drain_statistics(',
+

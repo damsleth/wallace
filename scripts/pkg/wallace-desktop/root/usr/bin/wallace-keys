@@ -1,0 +1,39 @@
+#!/bin/sh
+# Laptop keys, called from the binds in /etc/niri/config.kdl. A missing device gives a notice, never silence.
+#   wallace-keys bright up|down     panel backlight
+#   wallace-keys kbd up|down        keyboard backlight
+#   wallace-keys vol up|down|mute   default sound output, at most 100 %
+#   wallace-keys mic toggle         default microphone
+set -u
+note() { logger -t wallace-keys "$*"; notify-send -u low -t 2000 -h string:x-canonical-private-synchronous:wallace-keys "$*" 2>/dev/null; }
+level() { notify-send -u low -t 1200 -h string:x-canonical-private-synchronous:wallace-keys -h "int:value:$2" "$1" "$2 %" 2>/dev/null; }
+what=${1:-}; dir=${2:-}
+case "$what:$dir" in
+bright:up|bright:down)
+    dev=$(ls /sys/class/backlight 2>/dev/null | head -1)
+    [ -n "$dev" ] || { note "No screen brightness control"; exit 0; }
+    # -n1: never to 0, which is dark.
+    if [ "$dir" = up ]; then brightnessctl -q -c backlight -d "$dev" set 5%+; else brightnessctl -q -c backlight -d "$dev" -n1 set 5%-; fi ||
+        { note "Cannot set the screen brightness"; exit 0; }
+    level Brightness "$(brightnessctl -m -c backlight -d "$dev" | cut -d, -f4 | tr -d %)" ;;
+kbd:up|kbd:down)
+    led=""
+    for l in /sys/class/leds/kbd_backlight /sys/class/leds/apple::kbd_backlight; do [ -w "$l/brightness" ] && { led=$l; break; }; done
+    [ -n "$led" ] || { note "No keyboard backlight"; exit 0; }
+    cur=$(cat "$led/brightness"); new=$cur
+    if [ "$dir" = up ]; then for v in 0 4 8 16 32 64 128 255; do [ $v -gt "$cur" ] && { new=$v; break; }; done
+    else for v in 0 4 8 16 32 64 128 255; do [ $v -lt "$cur" ] && new=$v; done; fi
+    [ "$new" = "$cur" ] || echo "$new" > "$led/brightness" ;;
+vol:up|vol:down|vol:mute)
+    case $dir in
+        up) wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 && wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+        down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+        mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+    esac || { note "No sound output"; exit 0; }
+    v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@)
+    case $v in *MUTED*) note "Sound off" ;; *) level Volume "$(echo "$v" | awk '{printf "%.0f", $2 * 100}')" ;; esac ;;
+mic:toggle)
+    wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle || { note "No microphone"; exit 0; }
+    case $(wpctl get-volume @DEFAULT_AUDIO_SOURCE@) in *MUTED*) note "Microphone off" ;; *) note "Microphone on" ;; esac ;;
+*) echo "usage: wallace-keys bright|kbd up|down, vol up|down|mute, mic toggle" >&2; exit 2 ;;
+esac

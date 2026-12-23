@@ -1,0 +1,57 @@
+# Wallace: the kernel of the Wallace boot objects, with its modules, as pacman packages.
+#
+# From a build directory K (the /out of scripts/t6040-kbuild-aurora.sh with MODULES=1) to the two things that ship:
+#   package:  scripts/pkg/linux-wallace/build.sh  K <suffix> <empty out-dir>    (PIN=1 the first time, then commit the pins)
+#   tests:    test-qemu.sh <out-dir> <work dir> <foreign .ko>
+# Both come from the same Image, so the kernel in the package is the kernel in the object, byte for byte. Nothing is
+# compiled here. A root must have the package of the kernel it boots: README.md.
+#
+# One recipe, one package per kernel line, side by side on a root: WALLACE_KERNEL=linux-wallace (stable, the default) or
+# linux-wallace-full. pins/<name> holds the version, the release and the input hashes. The public image's linux-wallace is
+# another kernel, on Aurora's release and under aura: WALLACE_PINS=image. Everything outside the release's
+# own directories is in linux-wallace-common (common/PKGBUILD), which both need.
+
+pkgbase=${WALLACE_KERNEL:-linux-wallace}
+source "${startdir:-.}/pins/${WALLACE_PINS:-$pkgbase}"   # pkgver, pkgrel, _release, _dtb, sha256sums; _provides and _depends for the image
+pkgname=("$pkgbase" "$pkgbase-headers")
+pkgdesc="Linux for the Apple M4 Pro MacBook Pro 14 (J614s), Wallace build"
+url="https://github.com/damsleth/wallace"
+arch=(aarch64)
+license=(GPL-2.0-only)
+options=(!strip !debug !zipman)
+source=(Image System.map config board.dtb modroot.tar.zst usb-modules.tar)
+noextract=(modroot.tar.zst usb-modules.tar)
+
+_kernel() {
+  pkgdesc+=", kernel and modules"
+  depends=(linux-wallace-common "${_depends[@]}")
+  provides=(WIREGUARD-MODULE "${_provides[@]}")
+  local m="$pkgdir/usr/lib/modules/$_release"
+
+  bsdtar -xf modroot.tar.zst -C "$pkgdir" usr
+  [ -d "$m/kernel" ] || { echo "modroot holds no $_release" >&2; return 1; }
+  # Arch's names, so that mkinitcpio, kernel-install and a boot loader find them.
+  install -Dm644 Image "$m/vmlinuz"
+  echo "$pkgbase" > "$m/pkgbase"
+  install -Dm644 System.map config -t "$m"
+  install -Dm644 board.dtb "$m/dtbs/apple/t6040-j614s.dtb"
+  echo "$_dtb" > "$m/dtbs/source"
+  # wallace-usb's module set (kernel-notes.sha256 is the build ID check of both that script and ours).
+  mkdir -p "$pkgdir/usr/lib/wallace/modules"
+  bsdtar -xf usb-modules.tar -C "$pkgdir/usr/lib/wallace/modules"
+  install -m644 "$pkgdir/usr/lib/wallace/modules/$_release/kernel-notes.sha256" "$m/"
+}
+
+_headers() {
+  pkgdesc+=", files to build external modules (LLVM=1)"
+  depends=(clang llvm lld)
+  local b="$pkgdir/usr/lib/modules/$_release"
+  mkdir -p "$b" "$pkgdir/usr/src"
+  bsdtar -xf modroot.tar.zst -C "$b" headers
+  mv "$b/headers" "$b/build"
+  install -m644 config "$b/build/.config"
+  ln -s "../lib/modules/$_release/build" "$pkgdir/usr/src/$pkgbase"
+}
+
+eval "package_$pkgbase() { _kernel; }"
+eval "package_$pkgbase-headers() { _headers; }"

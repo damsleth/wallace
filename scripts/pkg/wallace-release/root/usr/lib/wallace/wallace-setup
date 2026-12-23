@@ -1,0 +1,717 @@
+#!/bin/bash
+# wallace setup [keyboard|language|timezone|wifi|github|dotfiles|git|fingerprint] [--answers FILE]
+#
+# Without a step: Wi-Fi, GitHub, dotfiles (GNU Stow layout) and your name in git.
+#   Enter  continue        Esc  one screen back        Ctrl-C  stop
+#
+# Answers come from FILE, else /etc/wallace/setup.conf, one key=value per line:
+#   dotfiles_url private_url packages on_conflict=keep|backup run_installer=<path in the repository> github=skip
+#   git_name git_email, and for the screens before sign-in: keyboard language timezone full_name user hostname
+#   keyboard is one of no us gb se dk de, language one of en nb.
+# No passwords, tokens, Wi-Fi keys or private keys: those are always typed.
+#
+# "wallace-setup owner" is the part before the first sign-in: root, console 1, no network (wallace-owner-setup.service).
+#
+# A dotfiles repository is treated as hostile until you link it: stow is kept away from its .stowrc, nothing in it runs
+# without a question, and none of your files is overwritten or deleted. Test: scripts/test-wallace-setup.sh.
+# Runs on bash 3.2 and later, so that the test also runs on macOS.
+set -u
+export DO_NOT_TRACK=1                   # gh reports usage otherwise
+TEST=${WALLACE_SETUP_TEST:-}            # set by the test only: allows file:// addresses; "ask" also asks without a terminal
+R=${TEST:+${WALLACE_SETUP_ROOT:-}}      # the test's stand-in for /
+CONF=/etc/wallace/setup.conf
+STATE=${HOME:=/root}/.local/state/wallace
+BACK=10 PASS=11                         # a screen returns: back one; had nothing to ask (keep the direction); else go on
+ONLY= EARLY= ANS= FAILED= LINKED= UNDO= BACKUP= RAN= URL= PRIVATE=
+REPOS=() CHOSEN=() ITEMS=() CLASH=() D_ITEM=() D_FILE=() D_WHAT=()
+
+say() { printf '%s\n' "$@"; }
+die() { echo "wallace setup: $*" >&2; exit 2; }
+log() { if [ -n "$EARLY" ]; then logger -t wallace-setup -- "$*"; return; fi; mkdir -p "$STATE" && echo "$(date +%Y-%m-%dT%H:%M:%S) $*" >> "$STATE/setup.log"; }   # results only, never what was typed
+fail() { say "$2" "Try again:  wallace setup $1"; FAILED="$FAILED $1"; log "$1: failed"; }
+clean() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }                    # no terminal codes from somebody else's text
+tilde() { case $1 in "$HOME"/*) echo "~${1#"$HOME"}" ;; *) echo "$1" ;; esac; }
+linked() { local p=$1; while [ -n "$p" ] && [ "$p" != "$HOME" ]; do [ -L "$p" ] && return; p=${p%/*}; done; return 1; }   # the path or a folder above it is a link
+
+# ---- questions: gum, or the answers file -----------------------------------------------------------------------------
+read_answers() {
+    local line k v n=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        case $line in '' | '#'*) continue ;; *[[:cntrl:]]*) die "$1, line $n: control character" ;; *=*) ;; *) die "$1, line $n: not key=value" ;; esac
+        k=${line%%=*} v=${line#*=}
+        case $k=$v in
+            github=skip | on_conflict=keep | on_conflict=backup) ;;
+            github=* | on_conflict=*) die "$1, line $n: $k cannot have that value" ;;
+            run_installer=/* | run_installer=-* | run_installer=*..*) die "$1, line $n: run_installer is a path inside the repository" ;;
+            keyboard=* | language=* | timezone=* | full_name=* | user=* | hostname=*) ;;
+            dotfiles_url=* | private_url=* | packages=* | run_installer=* | git_name=* | git_email=*) ;;
+            *) die "$1, line $n: unknown key. Nothing was changed." ;;      # not printed: it could be a pasted secret
+        esac
+        printf -v "A_$k" %s "$v"
+    done < "$1"
+}
+answered() { local v=A_$1; [ -n "${!v+x}" ] && ANS=${!v}; }
+ask() {
+    ANS=$(gum "$@")
+    case $? in
+        0) return 0 ;;
+        1) return $BACK ;;
+        130) [ -z "$EARLY" ] || return $BACK    # there is nothing to stop to
+            say "" "Stopped."; exit 130 ;;
+        *) die "the question could not be shown (gum)" ;;
+    esac
+}
+# choose <question> <option>...    Sets ANS. The first option is the default, and what happens when nobody can be asked.
+choose() {
+    local q=$1; shift
+    [ -n "$ASK" ] || { ANS=$1; return 0; }
+    ask choose --header="$q" < <(printf '%s\n' "$@")
+}
+pause() { [ -z "$ASK" ] || ask input --prompt="" --placeholder="$1"; }      # time to read, not a question
+# input <answer key> <question> <filled in> <example>    Sets ANS, empty when nobody can be asked.
+input() {
+    answered "$1" && return
+    [ -n "$ASK" ] || { ANS=; return 0; }
+    ask input --header="$2" --value="$3" --placeholder="$4"
+}
+drop() { say "The answers file has a bad $1."; unset "A_$1"; [ -n "$ASK" ]; }    # fails when nobody can be asked instead
+show() { if [ -n "$ASK" ]; then say "(q closes the text)"; clean | gum pager; else clean; fi; }
+
+# ---- keyboard, language, time zone -----------------------------------------------------------------------------------
+root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+AURORA=$R/usr/lib/aurora/aurora-firstboot JOURNAL=$R/boot/omarchy/encrypt.state
+encrypted() { [ -x "$AURORA" ] && root grep -q '^phase=' "$JOURNAL" && ! root grep -qx phase=declined "$JOURNAL"; } 2>/dev/null
+
+# Every layout is Apple's, and its console keymap is made from the same xkb layout: the disk screen, the console and the desktop agree.
+LAYOUTS="no us gb se dk de"
+layout() {
+    case $1 in
+        no) echo Norwegian ;; us) echo "English (US)" ;; gb) echo "English (UK)" ;; se) echo Swedish ;; dk) echo Danish ;; de) echo German ;;
+        *) return 1 ;;
+    esac
+}
+keymap_in() { sed -n 's/^KEYMAP=//p' "$1" 2>/dev/null | tail -1 | tr -d \"\'; }
+
+# The disk password screen has its own copy of the keymap, in the initramfs. This waits until that is the system's, and
+# looks, because a wrong one would refuse the right password.
+disk_keyboard() {
+    local want have i t
+    encrypted || return 0
+    want=$(keymap_in "$R/etc/vconsole.conf")
+    root systemd-cat -t wallace-setup "$AURORA" --sync-initrd-keymap
+    for i in "$R"/boot/initramfs-*.img; do
+        t=$(mktemp -d) && (cd "$t" && root lsinitcpio -x "$i" etc/vconsole.conf) > /dev/null 2>&1
+        have=$(keymap_in "$t/etc/vconsole.conf"); root rm -rf "${t:?}"
+        have=${have:-us}                # the kernel's own
+        [ "$have" != "$want" ] || continue
+        log "keyboard: the disk password screen still has $have"
+        say "" "The disk password screen did not get your keyboard. Write this down:" \
+            "at the next start, type your password as on a $(layout "${have%-mac}" || echo "$have") keyboard." ""
+        pause "Press Enter"
+        return 1
+    done
+}
+
+s_keyboard() {
+    local c now old name r=0
+    now=$(keymap_in "$R/etc/vconsole.conf"); now=${now%-mac} old=$now
+    [ -n "$EARLY" ] || say "" "The disk password screen changes too: symbols in your password may be on other keys." ""
+    while :; do
+        if answered keyboard; then c=$ANS; layout "$c" > /dev/null || { drop keyboard || return $PASS; continue; }
+        else
+            [ -n "$ASK" ] || return $PASS
+            name=$(layout "$now")
+            ask choose --header="Which keyboard do you have?" ${name:+"--selected=$name"} < <(for c in $LAYOUTS; do layout $c; done) || { r=$?; break; }
+            for c in $LAYOUTS; do [ "$(layout $c)" != "$ANS" ] || break; done
+        fi
+        # Before a password is typed, always: the keys must be those of the setting, whatever the console had.
+        if [ -n "$EARLY" ] || [ "$c" != "$now" ]; then
+            # loadkeys: localed reloads the console a moment later, and the next key must have the new layout.
+            root localectl --no-convert set-keymap "$c-mac" && root localectl --no-convert set-x11-keymap "$c" "" mac lv3:alt_switch &&
+                root loadkeys -q "$c-mac" || { fail keyboard "The keyboard could not be changed."; [ -n "$EARLY" ] && unset A_keyboard && continue; break; }
+            now=$c; log "keyboard: set"
+        fi
+        answered keyboard && { r=$PASS; break; }
+        ask input --header="Try it, then press Enter (Esc = choose again)" --placeholder="type here" && break
+    done
+    if [ -z "$EARLY" ] && [ "$now" != "$old" ]; then
+        say "Changing the disk password screen. Do not turn off the Mac."
+        disk_keyboard && say "Your keyboard is now $(layout "$now")."
+    fi
+    return $r
+}
+
+s_language() {
+    local l
+    while :; do
+        if answered language; then l=$ANS
+        else
+            [ -n "$ASK" ] || return $PASS
+            choose "System language" "English (dates as 2026-12-31, 24-hour clock)" "Norsk bokmål" || return
+            case $ANS in E*) l=en ;; *) l=nb ;; esac
+        fi
+        case $l in
+            en) set -- LANG=en_US.UTF-8 LC_TIME=en_DK.UTF-8 LC_MEASUREMENT=nb_NO.UTF-8 LC_PAPER=nb_NO.UTF-8 ;;
+            nb) set -- LANG=nb_NO.UTF-8 LC_TIME=nb_NO.UTF-8 LC_MEASUREMENT=nb_NO.UTF-8 LC_PAPER=nb_NO.UTF-8 ;;  # localed keeps what is not named
+            *) drop language || return $PASS; continue ;;
+        esac
+        break
+    done
+    # wallace-locale has written the language into /etc/environment too, for ssh; there it would win over the new one.
+    if root localectl set-locale "$@" && root sh -c 'cd "$1/etc" && { grep -Ev "^(LANG|LANGUAGE|LC_[A-Z]+)=" environment; cat locale.conf; } > environment.new &&
+        chmod 644 environment.new && mv environment.new environment' - "$R"; then
+        log "language: set"; [ -n "$EARLY" ] || say "The new language starts at your next sign-in."
+    else fail language "The language could not be set."; fi
+    ! answered language || return $PASS
+}
+
+s_timezone() {
+    while :; do
+        if ! answered timezone; then
+            [ -n "$ASK" ] || return $PASS
+            choose "Time zone" "Europe/Oslo" "Another one" || return
+            [ "$ANS" = Europe/Oslo ] || ask filter --height=15 --header="Time zone: type to search" --placeholder="Copenhagen" < <(timedatectl list-timezones) || continue
+        fi
+        ! root timedatectl set-timezone "$ANS" || break
+        if answered timezone; then drop timezone || return $PASS; else say "That time zone could not be set."; fi
+    done
+    log "timezone: set"
+    ! answered timezone || return $PASS
+}
+
+# ---- Touch ID ---------------------------------------------------------------------------------------------------------
+# Aurora's driver writes to a store in the Mac's security chip that macOS uses too, as soon as it loads. Until this file is
+# there nothing loads it: wallace-release's 10-wallace.conf for aurora-sep.service.
+TOUCHID=$R/etc/wallace/touchid
+s_fingerprint() {
+    modinfo apple_sep > /dev/null 2>&1 && [ -x "$R/usr/libexec/aurora-sep-sensor-present" ] || { fail fingerprint "This kernel has no Touch ID."; return 0; }
+    if [ ! -e "$TOUCHID" ]; then
+        say "" "Touch ID writes to the Mac's security chip, which macOS uses too. If that goes wrong, macOS loses its own fingerprints" \
+            "and saved passwords for good, and asks for the FileVault recovery key."
+        choose "Set up Touch ID?" "No" "Yes" || return
+        [ "$ANS" = Yes ] || return 0
+        root touch "$TOUCHID" && log "fingerprint: allowed" || { fail fingerprint "Nothing was changed."; return 0; }
+    fi
+    say "Starting Touch ID. This can take a minute."
+    root systemctl enable --quiet aurora-sep.timer
+    root systemctl start aurora-sep.service aurora-sep-ready.service && root "$R/usr/libexec/aurora-sep-sensor-present" ||
+        { fail fingerprint "Touch ID did not start. Why:  journalctl -b -u 'aurora-*sep*' -u aurora-touchid-setup"; return 0; }
+    say "Rest your right index finger on the power button and lift it, again and again. Do not press."
+    root fprintd-enroll -f right-index-finger "$(id -un)" || { fail fingerprint "The finger was not saved."; return 0; }
+    log "fingerprint: saved"
+    say "" "Saved. sudo and password windows ask for the finger. On the lock screen: press Enter, then touch." \
+        "The password works everywhere, and is needed once after each start."
+}
+
+# ---- before the first sign-in: the owner, and one password for the disk and the account ------------------------------
+# aurora-firstboot --rekey does the work on the disk. A power cut at any point leaves a disk that still opens by itself, and
+# these screens come again, or one that opens with the password that was typed twice. Therefore, in this order: the disk
+# screen's keyboard, the account with its password, and the disk last.
+FIRST=$R/var/lib/aurora/firstboot HANDOVER=$R/run/aurora-firstboot
+OWNER= NAME= LOGIN= HOST=wallace PW=
+rekeyed() { [ -e "$FIRST/disk-rekeyed" ] || ! encrypted; }
+disk() { echo "/dev/disk/by-partuuid/$(sed -n 's/^partition=//p' "$JOURNAL")"; }
+valid_user() { local LC_ALL=C; [[ $1 =~ ^[a-z][a-z0-9_-]{0,30}$ ]]; }        # as Aurora's; in C, or å would be in a-z
+valid_host() { local LC_ALL=C; [[ $1 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]]; }
+login_from() {  # Åse Marie -> ase
+    printf %s "${1%% *}" | sed 's/Æ/ae/g; s/æ/ae/g; s/Ø/o/g; s/ø/o/g; s/Å/a/g; s/å/a/g; s/Ä/a/g; s/ä/a/g; s/Ö/o/g; s/ö/o/g' |
+        LC_ALL=C tr A-Z a-z | LC_ALL=C tr -cd 'a-z0-9_-' | cut -c1-31
+}
+
+s_you() {
+    [ -z "$OWNER" ] || return $PASS     # the account was made before an interruption
+    while :; do
+        input full_name "Your name" "$NAME" "Ada Lovelace" || return
+        case $ANS in *[[:cntrl:]:]*) say "A colon cannot be part of the name."; unset A_full_name ;; *) break ;; esac
+    done
+    NAME=$ANS
+    while :; do
+        input user "Username: lowercase letters, digits, - and _" "${LOGIN:-$(login_from "$NAME")}" "ada" || return
+        if ! valid_user "$ANS"; then say "Use lowercase letters, digits, - and _, and start with a letter."
+        elif getent passwd "$ANS" > /dev/null || getent group "$ANS" > /dev/null; then say "The system already uses that name. Choose another."
+        else break; fi
+        unset A_user
+    done
+    LOGIN=$ANS
+    while :; do
+        input hostname "Name of this Mac" "$HOST" "wallace" || return
+        ! valid_host "$ANS" || break
+        say "Use letters, digits and -."; unset A_hostname
+    done
+    HOST=$ANS
+    [ -z "${A_full_name+x}" ] || [ -z "${A_user+x}" ] || [ -z "${A_hostname+x}" ] || return $PASS
+}
+
+s_password() {
+    local first
+    say "This password unlocks the disk and signs you in." \
+        "If you forget it, only the recovery key on the next screen opens the disk." ""
+    [ -z "$OWNER" ] || say "Setup was interrupted. Type the password again, $OWNER." ""
+    while :; do
+        ask input --password --placeholder="" --header="Password (8 characters or more)" || return
+        first=$ANS ANS=
+        [ ${#first} -ge 8 ] || { say "That is too short."; continue; }
+        case $first in *[[:cntrl:]]*) say "That has a key in it that is not a character."; continue ;; esac
+        ask input --password --placeholder="" --header="Type it again" || continue
+        [ "$ANS" = "$first" ] || { ANS=; say "The two did not match."; continue; }
+        ANS=
+        # Slot 1 is where Aurora puts the password. 2: there is one, and it is another.
+        if encrypted; then printf %s "$first" | cryptsetup open --test-passphrase --key-slot 1 --key-file=- "$(disk)" 2> /dev/null; else false; fi
+        if [ $? = 2 ]; then
+            choose "Before the interruption, the disk got another password." "Type that one" "Use the new one" || continue
+            [ "$ANS" = "Use the new one" ] || continue
+            # Only with the temporary key, which must open another slot: the disk never loses its last one.
+            cryptsetup luksKillSlot --batch-mode --key-file "$FIRST/luks-key" "$(disk)" 1 || { say "The disk needs the other one. Type that."; continue; }
+        fi
+        PW=$first
+        return 0
+    done
+}
+
+make_owner() {
+    if [ -z "$OWNER" ]; then
+        hostnamectl hostname "$HOST" || log "hostname: failed"
+        useradd --create-home --shell /usr/bin/zsh --comment "$NAME" "$LOGIN" || return
+        OWNER=$LOGIN
+    fi
+    echo "OWNER=$OWNER" > "$R/etc/wallace/owner.conf"      # for the login screen, wallace-passwd and wallace-audio
+    usermod --append --groups wheel "$OWNER" && mkhomedir_helper "$OWNER"      # both change nothing when they are done
+}
+hand_over() {   # <password>
+    install -d -m 0700 "$HANDOVER" && (umask 077; printf '%s\n' "$OWNER" > "$HANDOVER/user" && printf %s "$1" > "$HANDOVER/password") &&
+        "$AURORA" --rekey > /dev/null
+    rm -f "$HANDOVER/password"          # Aurora has done that, unless it failed early
+    rekeyed
+}
+s_protect() {
+    local pw=$PW
+    PW=
+    say "Protecting the disk. Do not turn off the Mac."
+    disk_keyboard
+    if make_owner && printf '%s:%s\n' "$OWNER" "$pw" | chpasswd && sync && hand_over "$pw"; then log "owner: done"; return 0; fi
+    log "owner: failed"
+    say "" "That did not work. The disk still opens, and a restart continues here too." ""
+    pause "Press Enter to try again"
+    return $BACK
+}
+
+# ---- start, Wi-Fi, GitHub --------------------------------------------------------------------------------------------
+s_start() {
+    say "" "Finish setting up. You can skip any step, and run it later with  wallace setup ." ""
+    choose "Esc = one screen back" "Continue" "Not now" || return
+    [ "$ANS" = Continue ] || { finished; exit 0; }
+}
+
+s_wifi() {
+    local nets n
+    [ -n "$ASK" ] || return $PASS
+    # "unknown" is NetworkManager with its check turned off: it may well be online.
+    [ -n "$ONLY" ] || case $(nmcli networking connectivity check 2>/dev/null) in full | unknown) return $PASS ;; esac
+    nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi || { say "" "No Wi-Fi found."; return $PASS; }
+    while :; do
+        say "" "Looking for networks…"
+        nets=()
+        while IFS= read -r n; do nets+=("$n"); done < <(nmcli -t -e no -f SSID device wifi list --rescan yes 2>/dev/null |
+            LC_ALL=C grep -av '[[:cntrl:]]' | awk 'NF && !seen[$0]++')
+        choose "Choose a network" ${nets[@]+"${nets[@]}"} "Look again" "Skip" || return
+        case $ANS in
+            "Look again") continue ;;
+            Skip) log "wifi: skipped"; return 0 ;;
+        esac
+        # nmcli asks for the password itself, so it is in no argument list and no variable of ours.
+        if nmcli --ask device wifi connect "$ANS"; then log "wifi: connected"; return 0; fi
+        say "Could not connect to $ANS."
+    done
+}
+
+signed_in() { gh auth token > /dev/null 2>&1; }         # no network needed
+s_github() {                                            # with an argument: ask even when signed in
+    local k=$HOME/.ssh/id_ed25519
+    answered github && return $PASS
+    [ -n "$ASK" ] || return $PASS
+    [ -n "$ONLY${1:-}" ] || ! signed_in || return $PASS
+    say ""
+    choose "Sign in to GitHub? Only needed for private repositories or to push changes." \
+        "Sign in with a code" "Make an SSH key" "Skip" || return
+    case $ANS in
+        Sign*)
+            say "Press Enter, then type the code in the browser. Or on your phone, at  github.com/login/device ."
+            # gh waits for the browser to end before it asks GitHub. setsid lets it go on.
+            GH_BROWSER="setsid -f xdg-open" gh auth login -h github.com -p https -w || { fail github "You are not signed in to GitHub."; return 0; }
+            log "github: signed in" ;;
+        Make*)
+            if linked "$k"; then fail github "$(tilde "$k") is, or is inside, a link. No key was made: it could end up in a repository."; return 0; fi
+            if [ -e "$k" ] || [ -e "$k.pub" ]; then say "You already have a key."
+            else
+                say "The passphrase protects the key if somebody copies it."
+                mkdir -p -m 700 "$HOME/.ssh" && ssh-keygen -q -t ed25519 -C wallace -f "$k" || { fail github "No key was made."; return 0; }
+            fi
+            [ -r "$k.pub" ] || { fail github "The public half, $(tilde "$k.pub"), is missing."; return 0; }
+            say "" "Add this line at  github.com/settings/keys" "" "$(clean < "$k.pub")" ""
+            pause "Press Enter when it is there" || return
+            log "github: SSH key" ;;
+        *) log "github: skipped" ;;
+    esac
+}
+
+# ---- dotfiles --------------------------------------------------------------------------------------------------------
+# https, ssh and user@host:path only. A user name or token in an https address would end up in argument lists and .git/config.
+valid_url() {
+    local user='[A-Za-z0-9_][A-Za-z0-9._-]*@' host='[A-Za-z0-9][A-Za-z0-9.-]*' path='[A-Za-z0-9._~/+%-]+' re
+    re="^(https://$host(:[0-9]+)?/$path|ssh://($user)?$host(:[0-9]+)?/$path|$user$host:[A-Za-z0-9._~/]$path)\$"
+    [[ $1 =~ $re ]] || { [ -n "$TEST" ] && [[ $1 == file:///* ]]; }
+}
+folder_of() {   # the last part of the address
+    local n=${1%/}; n=${n##*/}; n=${n##*:}; n=${n%.git}
+    [[ $n =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ ]] && [ "$n" != . ] && [ "$n" != .. ] && echo "$n"
+}
+ask_url() {     # ask_url <answer key> <question> <filled in>    ANS: a good address, or empty
+    while :; do
+        input "$1" "$2" "$3" "https://github.com/you/dotfiles" || return
+        [ -n "$ANS" ] || return 0
+        valid_url "$ANS" && folder_of "$ANS" > /dev/null && return 0
+        say "That address cannot be used. It must look like  https://host/path ,  ssh://host/path  or  user@host:path ," \
+            "with no password or token in it."
+        answered "$1" && { ANS=; fail dotfiles "The answers file has a bad $1."; return 0; }
+    done
+}
+git_() {        # git in a repository that is not ours: no hooks, no file watcher, no bare repository hidden in it
+    local r=$1; shift
+    LC_ALL=C git -C "$r" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c safe.bareRepository=explicit "$@"
+}
+# get_repo <address> <folder>    Adds ~/code/<folder> to REPOS. A folder that exists is used as it is and never updated.
+get_repo() {
+    local url=$1 dest=$HOME/code/$2 tmp err from retry=
+    if [ -d "$dest" ]; then
+        say "~/code/$2 is there already, and is used as it is."
+        from=$(git_ "$dest" config remote.origin.url | clean | sed 's|://[^/@]*@|://|')
+        [ "$from" = "$url" ] || say "It is a copy of ${from:-something else}."
+        REPOS+=("$dest"); return 0
+    fi
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] || { fail dotfiles "~/code/$2 is in the way: it is not a folder."; return 1; }
+    while :; do
+        say "Copying the repository to ~/code/$2 …"
+        # Into a temporary folder first: a power cut must not leave half a repository that the next run takes for a whole one.
+        mkdir -p "$HOME/code" && tmp=$(mktemp -d "$HOME/code/.wallace-clone.XXXXXX") || { fail dotfiles "Cannot write to ~/code."; return 1; }
+        if err=$(LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:ssh${TEST:+:file} \
+            git -c core.hooksPath=/dev/null clone --quiet --no-recurse-submodules -- "$url" "$tmp/new" 2>&1) && mv "$tmp/new" "$dest"; then
+            rmdir "$tmp"; REPOS+=("$dest"); log "dotfiles: copied"; return 0
+        fi
+        rmdir "$tmp" 2>/dev/null        # git has removed what it had copied
+        case $err in
+            *"could not read Username"* | *"Authentication failed"* | *"Permission denied"* | *"epository not found"*)
+                say "The repository is private, or the address is wrong."
+                [ -n "$ASK" ] && [ -z "$retry" ] && ! answered github || break
+                retry=1; s_github again && [ "$ANS" != Skip ] || break ;;
+            *) say "Git says: $(clean <<< "$err" | tail -1)"; break ;;
+        esac
+    done
+    fail dotfiles "The repository was not copied."; return 1
+}
+s_repo() {
+    REPOS=()
+    say ""
+    ask_url dotfiles_url "Your dotfiles repository, GNU Stow layout (empty = skip)" "$URL" || return
+    URL=$ANS; [ -n "$URL" ] || { log "dotfiles: skipped"; return 0; }
+    ask_url private_url "Second, private repository (empty = none)" "$PRIVATE" || return
+    PRIVATE=$ANS
+    get_repo "$URL" "$(folder_of "$URL")" || return 0
+    [ -z "$PRIVATE" ] || get_repo "$PRIVATE" dotfiles-private || return 0
+    # Installers look for the second one in <repository>/private. Only where the first one ignores it.
+    local p=${REPOS[0]}/private
+    [ -z "$PRIVATE" ] || [ -e "$p" ] || [ -L "$p" ] || ! git_ "${REPOS[0]}" check-ignore -q private || ln -s ../dotfiles-private "$p"
+    return 0
+}
+
+s_packages() {
+    local r d n l i odd=0 found=() labels=() want
+    [ ${#REPOS[@]} -gt 0 ] && [ -z "${A_run_installer:-}" ] || { CHOSEN=(); return $PASS; }
+    for r in "${REPOS[@]}"; do
+        for d in "$r"/*/; do
+            d=${d%/} n=${d##*/}
+            [ -d "$d" ] && [ ! -L "$d" ] && [[ $n != _* ]] || continue
+            # stow has no way to end its options: a folder called --adopt or --target=… would be one.
+            [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || { odd=$((odd + 1)); continue; }
+            l=$n
+            [ "$r" = "${REPOS[0]}" ] || l="$l (private)"
+            [[ $n != *-macos ]] && [ "$(ls -A "$d")" != Library ] || l="$l (macOS)"
+            found+=("$d") labels+=("$l")
+        done
+    done
+    CHOSEN=()
+    [ $odd = 0 ] || say "" "Left out: $odd folder(s) with unusual characters in the name."
+    [ ${#found[@]} -gt 0 ] || { fail dotfiles "This repository has no folders to link: it needs the GNU Stow layout."; return $PASS; }
+    if answered packages; then
+        read -ra want <<< "$ANS"
+        for n in ${want[@]+"${want[@]}"}; do
+            l=
+            for d in "${found[@]}"; do [ "${d##*/}" != "$n" ] || { CHOSEN+=("$d"); l=1; }; done
+            [ -n "$l" ] || fail dotfiles "The answers file names a package that the repository does not have."
+        done
+        return $PASS
+    fi
+    [ -n "$ASK" ] || return $PASS
+    while :; do
+        say ""
+        ask choose --no-limit --height=15 --cursor-prefix="[ ] " --unselected-prefix="[ ] " --selected-prefix="[x] " \
+            --header="Choose what to link. x = select, Enter = continue" < <(printf '%s\n' "${labels[@]}") || return
+        for i in "${!found[@]}"; do case $'\n'$ANS$'\n' in *$'\n'"${labels[i]}"$'\n'*) CHOSEN+=("${found[i]}") ;; esac; done
+        [ ${#CHOSEN[@]} = 0 ] || return 0
+        choose "Nothing is selected (x = select)." "Choose again" "Link nothing" || return
+        [ "$ANS" = "Choose again" ] || return 0
+    done
+}
+
+# One package per call. HOME and the current folder are places where nobody can put a .stowrc: stow obeys one in either,
+# even next to explicit -d and -t. The files that steer later stow runs are never linked. Prints stow's text.
+stow_() {
+    local d=$1; shift
+    (cd / && LC_ALL=C HOME=/dev/null stow --no-folding -v -d "${d%/*}" -t "$HOME" \
+        '--ignore=^(.*/)?\.(stow|nonstow|stowrc|stow-global-ignore)' "$@" "${d##*/}" 2>&1)
+}
+keep() { printf -- '--ignore=^%s' "$(perl -e 'print quotemeta shift' -- "$1")"; }
+# look <package>    What stow would do, without doing it. PLAN: its text; CLASH: your files in the way.
+# Fails for anything but plain files in the way: then the package is left alone.
+look() {
+    local d=$1 line f ign=()
+    CLASH=()
+    # A line break in a file name could fake a line of stow's text.
+    [ -z "$(LC_ALL=C find "$d" -name '*[[:cntrl:]]*')" ] || { PLAN="A file name in it has control characters."; return 1; }
+    PLAN=$(stow_ "$d" -n) && return
+    while IFS= read -r line; do
+        [[ $line = '  * cannot stow '*' over existing target '*' since neither a link nor a directory and --adopt not specified' ]] || continue
+        f=${line% since neither a link nor a directory*}; f=${f##* over existing target }
+        [ -f "$HOME/$f" ] && [ ! -L "$HOME/$f" ] && [ -f "$d/$f" ] || return 1
+        CLASH+=("$f"); ign+=("$(keep "$f")")
+    done <<< "$PLAN"
+    [ ${#CLASH[@]} -gt 0 ] || return 1
+    # Without your files the plan must be clean: any other conflict still fails here.
+    PLAN=$(stow_ "$d" -n "${ign[@]}")
+}
+stow_says() { clean | grep -Ev '^(LINK|MKDIR|UNLINK|RMDIR|MV|WARNING: in simulation)' | sed 's/^/  /'; }
+runs() {        # files that run commands at the next shell, sign-in or program start
+    case $1 in
+        .zsh* | .zprofile | .zlog* | .bash* | .profile | .config/zsh/* | .config/fish/* | .ssh/* | .gitconfig | .config/git/*) ;;
+        .config/niri/* | .config/systemd/* | .config/autostart/* | .config/environment.d/* | .config/waybar/* | .local/share/applications/*) ;;
+        bin/* | .local/bin/* | .vim* | .config/nvim/* | .config/kitty/* | .config/tmux/* | .tmux.conf) ;;
+        *) return 1 ;;
+    esac
+}
+s_preview() {
+    local d f note plain= marked= mine=0
+    ITEMS=()
+    for d in ${CHOSEN[@]+"${CHOSEN[@]}"}; do
+        if ! look "$d"; then
+            say "" "${d##*/} cannot be linked. stow says:" "$(stow_says <<< "$PLAN")"
+            fail dotfiles "Nothing in ${d##*/} was changed."; continue
+        fi
+        ITEMS+=("$d"); mine=$((mine + ${#CLASH[@]}))
+        while IFS= read -r f; do
+            note=; [ ! -f "$HOME/$f" ] || note="you have this file"
+            if runs "$f"; then marked+=$(printf '  ~/%-40s runs commands   %s' "$f" "$note")$'\n'
+            else plain+=$(printf '  ~/%-40s %s' "$f" "$note")$'\n'; fi
+        done < <(sed -n 's/^LINK: \(.*\) => .*/\1/p' <<< "$PLAN"; printf '%s\n' ${CLASH[@]+"${CLASH[@]}"} | grep .)
+    done
+    [ ${#ITEMS[@]} -gt 0 ] || return $PASS
+    [ -n "$plain$marked" ] || { say "" "Everything you chose is already linked."; return $PASS; }
+    # The marked ones last, right above the question.
+    say "" "These links will be made:" "" "$plain$marked"
+    say "Marked files run commands as you at the next shell, sign-in or program start. Others can too."
+    [ $mine = 0 ] || say "Files you already have: $mine. You are asked about each one next."
+    choose "Link them?" "Link them" "Back" "Skip" || return
+    case $ANS in Back) return $BACK ;; Skip) ITEMS=() CHOSEN=(); log "dotfiles: nothing linked" ;; esac
+}
+
+# decide <package> <file>    ANS: keep, backup or adopt
+decide() {
+    local d=$1 f=$2
+    answered on_conflict && return
+    while :; do
+        say ""
+        choose "~/$f already exists." "Keep mine: leave it, link the rest" "Use the repository's: mine moves to a backup folder" \
+            "Show the difference" "Put mine into the repository" || return
+        case $ANS in
+            Keep*) ANS=keep; return 0 ;;
+            Use*) ANS=backup; return 0 ;;
+            Show*) diff -u "$HOME/$f" "$d/$f" | show ;;
+            Put*)
+                if [ -n "$(git_ "${d%/*}" status --porcelain 2>&1)" ]; then
+                    say "$(tilde "${d%/*}") has changes that are not committed. Commit or undo them first."; continue
+                fi
+                choose "Your file replaces the repository's copy. It becomes an uncommitted change that a commit would publish." \
+                    "No, go back" "Yes, put mine in" || continue
+                [ "$ANS" = "No, go back" ] || { ANS=adopt; return 0; } ;;
+        esac
+    done
+}
+save() {        # save <file> <command>...    mv or cp -p into this run's backup folder, one per run and readable by you only
+    local f=$1; shift
+    [ -n "$BACKUP" ] || { mkdir -p "$STATE/backup" && BACKUP=$(mktemp -d "$STATE/backup/$(date +%Y-%m-%dT%H%M).XXXX"); } || return
+    mkdir -p "$BACKUP/$(dirname "$f")" && [ ! -e "$BACKUP/$f" ] && "$@" "$HOME/$f" "$BACKUP/$f"
+}
+link() {        # link <package>    with the decisions made for it
+    local d=$1 i f out opts=() moved=() adopted=() bad=
+    for i in ${D_ITEM[@]+"${!D_ITEM[@]}"}; do
+        f=${D_FILE[i]}
+        [ "${D_ITEM[i]}" = "$d" ] && [ -f "$HOME/$f" ] && [ ! -L "$HOME/$f" ] || continue
+        case ${D_WHAT[i]} in
+            keep) opts+=("$(keep "$f")") ;;
+            backup) save "$f" mv && moved+=("$f") || bad=1 ;;
+            adopt) save "$f" cp -p && adopted+=("$f") && opts+=(--adopt) || bad=1 ;;
+        esac
+    done
+    if [ -z "$bad" ] && out=$(stow_ "$d" ${opts[@]+"${opts[@]}"}); then
+        case " $LINKED " in *" ${d##*/} "*) ;; *) LINKED="$LINKED ${d##*/}" ;; esac
+        UNDO=${UNDO:-"cd / && stow -D -d $(tilde "${d%/*}") -t ~ ${d##*/}"}
+        say "Linked ${d##*/}."; log "dotfiles: a package linked"
+    else
+        for f in ${moved[@]+"${moved[@]}"}; do [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ] || mv "$BACKUP/$f" "$HOME/$f"; done
+        say "" "${bad:+One of your files could not be backed up.}${out:+stow says:
+$(stow_says <<< "$out")}"
+        fail dotfiles "${d##*/} was not linked. Your files are where they were."; return
+    fi
+    [ ${#adopted[@]} = 0 ] || {
+        git_ "${d%/*}" --no-pager diff --no-ext-diff --no-textconv | show
+        for f in "${adopted[@]}"; do say "To get the repository's version back:  git -C $(tilde "${d%/*}") checkout -- '${d##*/}/$f'"; done
+    }
+}
+s_link() {
+    local d f asked=$PASS
+    D_ITEM=() D_FILE=() D_WHAT=()
+    for d in ${ITEMS[@]+"${ITEMS[@]}"}; do
+        look "$d" || continue           # link reports it
+        for f in ${CLASH[@]+"${CLASH[@]}"}; do
+            decide "$d" "$f" || return
+            D_ITEM+=("$d") D_FILE+=("$f") D_WHAT+=("$ANS"); asked=0
+        done
+    done
+    trap '' INT TERM HUP                # never stop between a backup and its link
+    for d in ${ITEMS[@]+"${ITEMS[@]}"}; do link "$d"; done
+    trap - INT TERM HUP
+    return $asked
+}
+
+run_installer() {
+    log "dotfiles: installer started"
+    (cd "${REPOS[0]}" && if [ -x "$1" ]; then "./$1"; else bash "./$1"; fi) || { fail dotfiles "The installer stopped with an error."; return; }
+    log "dotfiles: installer finished"
+}
+s_installer() {
+    local f asked=$PASS
+    [ ${#REPOS[@]} -gt 0 ] && [ -z "$RAN" ] || return $PASS
+    if answered run_installer; then
+        [ -n "$ANS" ] || return $PASS
+        RAN=1; f=$ANS
+        if [ -f "${REPOS[0]}/$f" ]; then say "" "Running $f from $(tilde "${REPOS[0]}"), as the answers file says."; run_installer "$f"
+        else fail dotfiles "The answers file names an installer that the repository does not have."; fi
+        return $PASS
+    fi
+    for f in install.sh bootstrap.sh; do
+        [ -f "${REPOS[0]}/$f" ] || continue
+        asked=0
+        say "" "This repository has its own installer: $f" "It can do anything your account can. The links work without it."
+        while :; do
+            choose "Run $f?" "Don't run it" "Read it" "Run it" || return
+            case $ANS in Read*) show < "${REPOS[0]}/$f" ;; Run*) RAN=1; run_installer "$f"; break ;; *) break ;; esac
+        done
+    done
+    return $asked
+}
+
+# ---- git identity, end -----------------------------------------------------------------------------------------------
+s_git() {
+    local name email n= e= f=$HOME/.gitconfig
+    name=$(git -C / config user.name) email=$(git -C / config user.email)
+    if [ -n "$name" ] && [ -n "$email" ]; then [ -z "$ONLY" ] || say "Your commits carry  $name <$email> ."; return $PASS; fi
+    say "" "Everybody who gets a commit of yours can read this name and address."
+    if [ -z "$name" ]; then
+        input git_name "Name on your commits (empty = skip)" "${A_full_name:-$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f5 | cut -d, -f1)}" "Ada Lovelace" || return
+        name=$ANS n=1
+    fi
+    if [ -n "$name" ] && [ -z "$email" ]; then
+        # GitHub's private address, so that the real one need not be public.
+        [ -z "$ASK" ] || [ -n "${A_git_email+x}" ] || ! signed_in || email=$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"' 2>/dev/null)
+        [ -z "$email" ] || say "Filled in: GitHub's address for you, which hides your real one."
+        while :; do
+            input git_email "Email on your commits (empty = skip)" "$email" "you@example.org" || return
+            email=$ANS e=1
+            [ -n "$email" ] || break
+            [[ ! $email =~ ^[^[:space:]\<\>@]+@[^[:space:]\<\>@]+$ ]] || break
+            say "That is not an email address."
+            answered git_email && { fail git "The answers file has a bad git_email."; return $PASS; }
+        done
+    fi
+    [ -n "$name" ] && [ -n "$email" ] || { say "Git asks for them at your first commit."; log "git: skipped"; return 0; }
+    # Never through a link: that would put your address into the dotfiles repository.
+    ! linked "$f" || f=$HOME/.config/git/config
+    if linked "$f"; then
+        say "Your git settings are links into a dotfiles repository, so nothing was written. These commands write there:" \
+            "$(printf '  git config --global user.name %q' "$name")" "$(printf '  git config --global user.email %q' "$email")"
+        log "git: not written, both files are links"; return 0
+    fi
+    mkdir -p "${f%/*}" && { [ -z "$n" ] || git config -f "$f" user.name "$name"; } && { [ -z "$e" ] || git config -f "$f" user.email "$email"; } ||
+        { fail git "$(tilde "$f") could not be written."; return 0; }
+    say "Saved in $(tilde "$f")."; log "git: saved"
+}
+
+finished() { mkdir -p "$STATE" && : > "$STATE/setup-done"; }       # the first session does not open setup again
+summary() {
+    [ -z "$LINKED" ] || say "Linked:$LINKED"
+    [ -z "$BACKUP" ] || say "Your files from before:  $(tilde "$BACKUP")"
+    [ -z "$UNDO" ] || say "To remove the links of a package:  $UNDO"
+}
+s_done() {
+    say "" "Done."; summary
+    [ -z "$FAILED" ] || say "Not finished: $(tr ' ' '\n' <<< "$FAILED" | awk 'NF && !s[$0]++' | paste -sd ' ' -)"
+    finished; log "done"
+}
+
+# ---- run -------------------------------------------------------------------------------------------------------------
+run() {
+    local i=0 step=1
+    while [ $i -lt $# ]; do
+        [ -z "$EARLY" ] || printf '\033[2J\033[H\n'
+        "${@:i+1:1}"
+        case $? in "$BACK") step=-1 ;; "$PASS") ;; *) step=1 ;; esac
+        i=$((i + step))
+        [ $i -ge 0 ] || { [ -z "$ONLY" ] || return; i=0 step=1; }
+    done
+}
+
+usage() { sed -n '2,11s/^# \{0,1\}//p' "$0"; }
+while [ $# -gt 0 ]; do
+    case $1 in
+        keyboard | language | timezone | wifi | github | dotfiles | git | fingerprint) ONLY=$1 ;;
+        owner) EARLY=1 ;;
+        --answers) [ $# -ge 2 ] && [ -r "$2" ] || die "--answers needs a file that can be read"; CONF=$2; shift ;;
+        -h | --help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+if [ -n "$EARLY" ]; then [ "$(id -u)" = 0 ] || [ -n "$TEST" ] || die "owner runs once, at the first start"
+else [ "$(id -u)" != 0 ] || [ -n "$TEST" ] || die "run this as yourself, without sudo"; fi
+ASK=; if [ -t 0 ] || [ "$TEST" = ask ]; then ASK=1; fi
+case ${EARLY:+owner}$ONLY in owner | keyboard | language | timezone | fingerprint) need= ;; *) need="git stow perl" ;; esac
+for c in $need ${ASK:+gum}; do command -v $c > /dev/null || die "$c is not installed"; done
+
+if [ -n "$EARLY" ]; then
+    # Whatever ends this before the disk is done, Aurora's own setup comes next and asks for what is missing.
+    [ -n "$ASK" ] || die "no terminal"
+    OWNER=$(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { print $1; exit }')
+    if rekeyed && [ -n "$OWNER" ] && [ "$(passwd -S "$OWNER" | awk '{ print $2 }')" = P ]; then exit 0; fi
+    trap '' INT QUIT TSTP
+    # A bad answers file must not cost the owner these screens.
+    if [ -r "$CONF" ]; then if (read_answers "$CONF"); then read_answers "$CONF"; else log "answers file: not used"; fi; fi
+    run s_keyboard s_language s_timezone s_you s_password s_protect
+    exit 0
+fi
+[ ! -r "$CONF" ] || read_answers "$CONF"
+
+case $ONLY in
+    '') run s_start s_wifi s_github s_repo s_packages s_preview s_link s_installer s_git s_done ;;
+    dotfiles) run s_repo s_packages s_preview s_link s_installer; summary ;;
+    *) run "s_$ONLY" ;;
+esac
+[ -z "$FAILED" ]

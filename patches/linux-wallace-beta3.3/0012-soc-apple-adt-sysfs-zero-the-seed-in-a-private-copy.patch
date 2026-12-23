@@ -1,0 +1,99 @@
+From 24bdeb9945abbb34d6a107fdda397b12e46221c6 Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Sun, 20 Dec 2026 12:00:00 +0100
+Subject: [PATCH 12/54] soc: apple: adt-sysfs: zero the seed in a private copy,
+ not in place
+
+On T6040 (J614s) iBoot's CTRR window D covers the DeviceTree and the
+TrustCache for the secondary CPUs, so the ADT that m1n1 reserves as the
+"adt" phram node is read-only to EL1 there, whatever the page tables
+say. apple_adt_sysfs_init() zeroed /chosen/random-seed in the memremap()
+of that region; run on CPU 13 it took a level-3 permission fault on a
+writable linear-map PTE and panicked PID 1 at 0.27 s.
+
+Copy the ADT with kvmemdup(), unmap the original, zero the seed in the
+copy and export the copy. The firmware copy is never written. Another
+mapping type or no-map would not help: CTRR checks the physical address.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 4377801970030b15b8c27ec1c7d5757f480e7b94)
+---
+ drivers/soc/apple/adt-sysfs.c | 25 ++++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/soc/apple/adt-sysfs.c b/drivers/soc/apple/adt-sysfs.c
+index f59935094673..85d5e8116b5a 100644
+--- a/drivers/soc/apple/adt-sysfs.c
++++ b/drivers/soc/apple/adt-sysfs.c
+@@ -18,6 +18,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/sysfs.h>
+ #include <linux/unaligned.h>
+@@ -222,7 +223,7 @@ static int __init apple_adt_sysfs_init(void)
+ {
+ 	struct resource res;
+ 	resource_size_t size;
+-	void *mapping;
++	void *mapping, *copy;
+ 	int ret;
+ 
+ 	ret = apple_adt_find_reserved(&res);
+@@ -248,21 +249,31 @@ static int __init apple_adt_sysfs_init(void)
+ 		return 0;
+ 	}
+ 
+-	ret = apple_adt_clear_rng_seed(mapping, size);
++	/*
++	 * Never write the boot loader's ADT in place: on T6040 iBoot's CTRR
++	 * window locks it read-only for the secondary CPUs. Zero the seed in a
++	 * private copy and export that.
++	 */
++	copy = kvmemdup(mapping, size, GFP_KERNEL);
++	memunmap(mapping);
++	if (!copy)
++		return -ENOMEM;
++
++	ret = apple_adt_clear_rng_seed(copy, size);
+ 	if (ret < 0) {
+ 		pr_warn("apple-adt: cannot clear /chosen/random-seed (%d), not exporting the ADT\n",
+ 			ret);
+-		memunmap(mapping);
++		kvfree(copy);
+ 		return 0;
+ 	}
+ 
+ 	apple_kobj = kobject_create_and_add("apple", firmware_kobj);
+ 	if (!apple_kobj) {
+-		memunmap(mapping);
++		kvfree(copy);
+ 		return -ENOMEM;
+ 	}
+ 
+-	adt_mapping = mapping;
++	adt_mapping = copy;
+ 	bin_attr_adt.private = adt_mapping;
+ 	bin_attr_adt.size = size;
+ 
+@@ -270,7 +281,7 @@ static int __init apple_adt_sysfs_init(void)
+ 	if (ret) {
+ 		kobject_put(apple_kobj);
+ 		apple_kobj = NULL;
+-		memunmap(adt_mapping);
++		kvfree(adt_mapping);
+ 		adt_mapping = NULL;
+ 		return ret;
+ 	}
+@@ -286,7 +297,7 @@ static void __exit apple_adt_sysfs_exit(void)
+ 	sysfs_remove_bin_file(apple_kobj, &bin_attr_adt);
+ 	kobject_put(apple_kobj);
+ 	apple_kobj = NULL;
+-	memunmap(adt_mapping);
++	kvfree(adt_mapping);
+ 	adt_mapping = NULL;
+ }
+ 
+

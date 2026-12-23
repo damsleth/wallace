@@ -1,0 +1,112 @@
+#!/bin/bash
+# wallace extras    Claude Code, Codex, OpenCode and 1Password: install, update, remove
+#
+#   wallace extras [list]             a list to choose from
+#   wallace extras install <name>     claude, codex, opencode, 1password or op
+#   wallace extras remove <name>
+#   wallace extras update             those that are installed
+#
+# Nothing of theirs is in Wallace. A download is unpacked only when its signature is by the maker's key, whose fingerprint
+# is written here or in the recipes (/usr/share/wallace/extras), or for Codex and OpenCode by the maker's release workflow.
+set -u
+ALL="claude codex opencode 1password op"
+CLAUDE=https://downloads.claude.ai/claude-code-releases
+W=
+say() { printf '%s\n' "$@"; }
+die() { echo "wallace extras: $*" >&2; exit 1; }
+get() { curl -fsSL --proto '=https' --connect-timeout 20 "$@"; }
+
+# T: its name, S: where it comes from, L: its licence, P: its package, D: what stays in the home after removing it
+about() {
+    P=$1
+    case $1 in
+        claude) T="Claude Code" S=$CLAUDE L="proprietary, code.claude.com/docs/en/legal-and-compliance" D="~/.claude and ~/.claude.json" ;;
+        codex) T="Codex CLI" S=https://github.com/openai/codex/releases L=Apache-2.0 D="~/.codex" P=openai-codex ;;
+        opencode) T="OpenCode" S=https://registry.npmjs.org/@opencode/cli-linux-arm64 L=MIT D="~/.config/opencode and ~/.local/share/opencode" ;;
+        1password) T="1Password" S=https://downloads.1password.com/linux/tar/stable/aarch64 L="proprietary, 1password.com/legal/terms-of-service" D="~/.config/1Password" ;;
+        op) T="1Password CLI (op)" S=https://cache.agilebits.com/dist/1P/op2 L="proprietary, 1password.com/legal/terms-of-service" D="~/.config/op" P=1password-cli ;;
+        *) die "there is no \"$1\". There are: $ALL" ;;
+    esac
+}
+have() {        # the installed version, or nothing
+    if [ "$1" = claude ]; then basename "$(readlink "$HOME/.local/bin/claude")"
+    else pacman -Q "$P" 2>/dev/null | sed 's/.* //; s/-[^-]*$//'; fi
+}
+newest() {      # the version its maker offers now
+    case $1 in
+        claude) get $CLAUDE/latest ;;
+        codex) get -I -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest | sed 's|.*/rust-v||' ;;
+        opencode) get https://opencode.ai/update/api/latest/cli/npm | jq -r .version ;;   # as their install script asks
+        op) get https://app-updates.agilebits.com/check/1/0/CLI2/en/2.0.0/N | jq -r .version ;;
+    esac
+}
+
+# key <address>    fetch the maker's public key. gpg would only warn about one that is revoked or expired.
+key() { get "$1" | gpg -q --batch --import && ! gpg --with-colons -k | grep '^pub:[re]:'; }
+
+# The check that code.claude.com/docs/en/setup describes, then the last step of its install.sh.
+claude_() {
+    key https://downloads.claude.ai/keys/claude-code.asc &&
+    get -O "$CLAUDE/$1/manifest.zst.json" -O "$CLAUDE/$1/manifest.zst.json.sig" &&
+    gpg --batch --assert-signer 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE --verify manifest.zst.json.sig manifest.zst.json &&
+    curl -f --proto '=https' --progress-bar -O "$CLAUDE/$1/linux-arm64/claude.zst" &&
+    echo "$(jq -r '.platforms["linux-arm64"].checksum' manifest.zst.json)  claude.zst" | sha256sum -c &&
+    zstd -dq claude.zst && chmod +x claude && ./claude install "$1" &&
+    sudo pacman -S --needed --noconfirm bubblewrap socat    # for its /sandbox
+}
+recipe() {      # makepkg checks, unpacks and packs it; pacman installs it
+    case $P in 1password*) key https://downloads.1password.com/linux/keys/1password.asc || return ;; esac
+    cp -r "/usr/share/wallace/extras/$P/." . &&
+    WALLACE_PKGVER=$1 SRCDEST=$PWD PKGDEST=$PWD BUILDDIR=$PWD PKGEXT=.pkg.tar makepkg -sir --noconfirm
+}
+fetch() {       # install it, or update it to what its maker offers now
+    local old v=
+    about "$1"; old=$(have "$1")
+    if [ "$1" = 1password ]; then   # no version in the address: a new archive has a new signature
+        v=$old; [ -n "$old" ] && ! get "$S/1password-latest.tar.gz.sig" | cmp -s - /opt/1Password/archive.sig && v=
+    else
+        v=$(newest "$1"); [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]] || { say "$T: no answer about the newest version."; return 1; }
+    fi
+    [ -z "$old" ] || [ "$v" != "$old" ] || { say "$T $old is the newest."; return 0; }
+    # On the disk: /tmp is memory, and this can take 2 GB.
+    mkdir -p "$HOME/.cache" && W=$(mktemp -d "$HOME/.cache/wallace-extras.XXXXXX") || return
+    export GNUPGHOME=$W/gnupg; mkdir -m 700 "$GNUPGHOME" "$W/build"
+    if (cd "$W/build" && if [ "$1" = claude ]; then claude_ "$v"; else recipe "$v"; fi); then say "" "$T $(have "$1") is installed."
+    else say "" "$T was not installed; see above. If pacman did not find a file, run  wallace update  first."; false; fi
+    set -- $?; rm -rf "$W"; W=; return "$1"
+}
+install_() {
+    about "$1"
+    say "" "$T" "  From     $S" "  Licence  $L" ""
+    gum confirm --default=no "Download and install it?" || return 0
+    fetch "$1"
+}
+remove() {
+    about "$1"; [ -n "$(have "$1")" ] || die "$T is not installed"
+    gum confirm --default=no "Remove $T?" || return 0
+    if [ "$1" = claude ]; then rm -rf "$HOME/.local/bin/claude" "$HOME/.local/share/claude"; else sudo pacman -Rs --noconfirm "$P" || return; fi
+    say "$T is removed. Your settings and sign-in are still in $D ."
+}
+update() {
+    local n bad=0
+    for n in $ALL; do about "$n"; [ -z "$(have $n)" ] || fetch $n || bad=1; done
+    return $bad
+}
+list() {
+    local n v c l=()
+    for n in $ALL; do about "$n"; v=$(have "$n"); l+=("$T${v:+   $v is installed}"); done
+    c=$(printf '%s\n' "${l[@]}" "Update what is installed" | gum choose --header="Pick one to install it, or an installed one to remove it") || return 0
+    case $c in Update*) update; return ;; esac
+    for n in $ALL; do about "$n"; case $c in "$T"|"$T   "*) break ;; esac; done
+    case $c in *" is installed") remove "$n" ;; *) install_ "$n" ;; esac
+}
+
+[ "$(id -u)" != 0 ] || die "run this as yourself, without sudo"
+trap '[ -z "$W" ] || rm -rf "$W"' EXIT
+case ${1:-}:$# in
+    :0 | list:1) list ;;
+    install:2) install_ "$2" ;;
+    remove:2) remove "$2" ;;
+    update:1) update ;;
+    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

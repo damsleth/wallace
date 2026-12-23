@@ -12,7 +12,7 @@
 	model = "Apple MacBook Pro (M4 Pro) J614s [Aurora 7.3 base, Wallace safe profile: no GPU/PMP/AOP/SEP/PD]";
 
 	reserved-memory {
-		/* Our 5019 ramoops region (console 256 KiB, ftrace 256 KiB, records 128 KiB). */
+		/* Our ramoops region (console 256 KiB, ftrace 256 KiB, records 128 KiB). */
 		ramoops@10300000000 {
 			compatible = "ramoops";
 			reg = <0x103 0x00000000 0x0 0x200000>;
@@ -89,7 +89,7 @@
 &nub_spmi1 { status = "disabled"; };
 &nub_spmi2 { status = "disabled"; };
 
-/* GPU / PMP / PMC / MCC: not before the m1n1 GPU fill and CJ-attended bring-up. */
+/* GPU / PMP / PMC / MCC: not before the m1n1 GPU fill. */
 &gpu { status = "disabled"; };
 &agx_mbox { status = "disabled"; };
 &pmp { status = "disabled"; };
@@ -124,7 +124,7 @@
 &isp { status = "disabled"; };
 &ave { status = "disabled"; };
 &ane { status = "disabled"; };
-/* ...and their DARTs, which Aurora leaves enabled with no enabled consumer (wallace-buildhost orphan audit, 2010). */
+/* ...and their DARTs, which Aurora leaves enabled with no enabled consumer. */
 &ave0_dart0 { status = "disabled"; };
 &ave0_dart1 { status = "disabled"; };
 &ane0_dart0 { status = "disabled"; };
@@ -139,7 +139,7 @@
 /* CPU PMU (new in ce759008): off until a separate perf test, to keep the daily equal to the proven p3 set. */
 &cpu_pmu { status = "disabled"; };
 
-/* USB3 PHY coprocessors and the dwc3 controllers: their own bring-up ticket (023). */
+/* USB3 PHY coprocessors and the dwc3 controllers: their own bring-up. */
 &atcphy0 { status = "disabled"; };
 &atcphy1 { status = "disabled"; };
 &atcphy2 { status = "disabled"; };

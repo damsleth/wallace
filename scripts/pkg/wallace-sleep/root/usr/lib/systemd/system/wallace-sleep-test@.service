@@ -1,0 +1,11 @@
+# Run by "wallace-sleep test". A unit, so that a lost ssh session does not end it, and so that what runs before every
+# sleep runs here too: the lock, the wake sources and the speaker daemon's stop (which its own stop undoes).
+[Unit]
+Description=Sleep test, %i seconds
+Wants=wallace-sleep-pre.service speakerguardd-v2-sleep.service
+After=wallace-sleep-pre.service speakerguardd-v2-sleep.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/wallace-sleep run-test %i
+TimeoutStartSec=infinity

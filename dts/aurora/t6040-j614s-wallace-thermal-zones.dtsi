@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0+ OR MIT
 /*
- * Wallace 5064 stage 1: conservative overrides for Aurora's CPU thermal zones (t6040-gpu-thermal.dtsi), which a
+ * Wallace stage 1: conservative overrides for Aurora's CPU thermal zones (t6040-gpu-thermal.dtsi), which a
  * board file re-adds after the base overlay's /delete-node/ &{/thermal-zones}.
  * - CPU zones: passive (power allocator) control 100 C (Aurora 115), hot 108 C (120), critical 118 C (125, ADT
- *   sochot), switch-on 75 C unchanged: act below the rig's 105 C hard line until stage 1 has been seen working.
+ *   sochot), switch-on 75 C unchanged: act below the 105 C at which we stop a test, until stage 1 has been seen working.
  * - sustainable-power: Aurora's are the 16" J616s's (die 51.3 W, P0 25.3, P1 23.9, E 2.1). Stage 1 uses a 30 W die
  *   budget with the P clusters scaled by 30/51.3 (P0 14.8 W, P1 14.0 W) and E kept at 2.1 W. Placeholder: stage 1
  *   measures the J614s value.

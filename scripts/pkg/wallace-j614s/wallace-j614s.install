@@ -1,0 +1,5 @@
+post_install() {
+    systemctl preset NetworkManager.service NetworkManager-wait-online.service systemd-networkd.service \
+        systemd-networkd-wait-online.service bluetooth.service wallace-regdb.service wallace-zram.service 2>/dev/null
+    :
+}

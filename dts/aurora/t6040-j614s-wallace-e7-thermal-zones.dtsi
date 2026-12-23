@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0+ OR MIT
+/*
+ * Lower trips for Aurora's thermal zones (t6040-gpu-thermal.dtsi).
+ * - CPU zones: switch-on 70 C, passive control 92 C (8 C under the 100 C at which we stop a test), hot 96 C (report only),
+ *   critical 105 C (orderly poweroff after three samples).
+ * - GPU zones: switch-on 80 C, control 92 C, critical 115 C, above the 110 C at which the GPU firmware limits itself: a
+ *   machine under a long GPU load is healthy there and must not be switched off. They shed CPU power only; the
+ *   firmware's limit is not touched.
+ * - sustainable-power: 30 W die budget, P clusters scaled by 30/51.3 from the 16" values. A placeholder until measured.
+ * - Every cooling map names cpu_* only: no fan, GPU or pmc-dcs cooling device, no SMC write.
+ * Generated from the zone list; edit the values, not the structure.
+ */
+
+&{/thermal-zones/cpu-die-thermal} { sustainable-power = <30000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-die-thermal/trips/cpu-die-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-e0-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-e0-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-e0-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-e0-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-e1-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-e1-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-e1-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-e1-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-e2-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-e2-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-e2-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-e2-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-e3-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-e3-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-e3-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-e3-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p00-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p00-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p01-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p01-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p02-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p02-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p03-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p03-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p04-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p04-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p05-thermal} { sustainable-power = <14800>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p05-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p10-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p10-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p11-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p11-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p12-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p12-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p13-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p13-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p14-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p14-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/cpu-p15-thermal} { sustainable-power = <14000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-switch-on} { temperature = <70000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-hot} { temperature = <96000>; };
+&{/thermal-zones/cpu-p15-thermal/trips/trip-critical} { temperature = <105000>; };
+
+&{/thermal-zones/gpu0-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu0-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu0-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu1-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu1-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu1-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu2-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu2-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu2-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu3-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu3-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu3-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu4-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu4-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu4-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu5-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu5-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu5-thermal/trips/trip-critical} { temperature = <115000>; };
+
+&{/thermal-zones/gpu6-thermal/trips/trip-switch-on} { temperature = <80000>; };
+&{/thermal-zones/gpu6-thermal/trips/trip-passive} { temperature = <92000>; };
+&{/thermal-zones/gpu6-thermal/trips/trip-critical} { temperature = <115000>; };

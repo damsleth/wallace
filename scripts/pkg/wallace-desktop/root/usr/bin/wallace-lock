@@ -1,0 +1,14 @@
+#!/bin/sh
+# Lock the session with swaylock, but only when the user has a password: swaylock unlocks through PAM, so without one
+# there would be no way back in. Look: /etc/xdg/wallace/swaylock/config, or ~/.config/swaylock/config.
+u=$(id -un)
+# passwd -S needs root for the shadow file; wheel has sudo without a password.
+st=$({ passwd -S "$u" 2>/dev/null || sudo -n passwd -S "$u" 2>/dev/null; } | awk '{print $2}')
+if [ "$st" = P ]; then
+    pgrep -u "$u" -x swaylock >/dev/null && exit 0
+    [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/swaylock/config" ] && exec swaylock -f
+    set --; for o in $(/usr/lib/wallace/wallace-wide 2>/dev/null); do set -- "$@" -i "$o:/usr/share/backgrounds/wallace/login-wide.jpg"; done
+    exec swaylock -f -C /etc/xdg/wallace/swaylock/config "$@"
+fi
+logger -t wallace-lock "not locking: $u has no usable password (passwd -S: ${st:-unknown}); set one with wallace-passwd"
+notify-send -u low "Screen not locked" "$u has no password. Set one with wallace-passwd."

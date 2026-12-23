@@ -1,0 +1,2 @@
+# Wallace Linux: no questions from zsh's first-run wizard for a user without a ~/.zshrc; /etc/zsh/zshrc has the defaults.
+zsh-newuser-install() { :; }

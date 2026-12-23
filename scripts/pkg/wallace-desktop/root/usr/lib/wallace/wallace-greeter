@@ -1,0 +1,61 @@
+#!/bin/sh
+# greetd's greeter (user greeter, vt1): ReGreet under niri, the compositor this GPU and panel are proven with. When the
+# login window is not on a lit screen in time, or niri or ReGreet ends badly, it becomes the text login, tuigreet.
+#   wallace.greeter=text on the kernel command line     go straight to the text login
+#   wallace-greeter --inside                            what niri starts: ReGreet, and the mark that its window is up
+# Log: journalctl -t wallace-greeter
+D=${XDG_RUNTIME_DIR:-/tmp}/wallace-greeter
+WAIT_GPU=${WALLACE_WAIT_GPU:-15}        # s until a display and a render node exist (the DCP comes up at about 2 s)
+WAIT_WINDOW=${WALLACE_WAIT_WINDOW:-20}  # s until the login window is mapped
+say() { logger -t wallace-greeter "$*"; }
+# The user this machine belongs to; without the file the login asks for the name.
+OWNER=; [ ! -r /etc/wallace/owner.conf ] || . /etc/wallace/owner.conf
+
+if [ "${1:-}" = --inside ]; then
+    # The form is on the panel; with the lid closed it is on the monitor, which may be wide.
+    pic=login; o=$(niri msg focused-output | sed -n '1s/.*(\(.*\))$/\1/p')
+    case " $(/usr/lib/wallace/wallace-wide)" in *" $o "*) pic=login-wide ;; esac
+    sed "s|/login\.jpg|/$pic.jpg|" /etc/wallace/regreet.toml > "$D/regreet.toml"
+    # No portals or accessibility bus: nothing here needs them, and they would start half a desktop for this user.
+    # The first folder has our session entry.
+    GDK_DEBUG=no-portals GTK_A11Y=none XDG_DATA_DIRS=/usr/share/wallace/greeter:/usr/local/share:/usr/share regreet --config "$D/regreet.toml" --style /etc/wallace/regreet.css &
+    p=$!
+    # niri maps the window even when it could not drive any display, so ask for an output that shows something too.
+    lit() { niri msg --json outputs | grep -q '"logical":{' && niri msg --json windows | grep -qi regreet; }
+    ( until lit 2>/dev/null; do kill -0 $p 2>/dev/null || exit; sleep 0.2; done; : > "$D/up" ) &
+    wait $p; echo $? > "$D/rc"
+    exec niri msg action quit --skip-confirmation
+fi
+
+text() {
+    say "text login: $*"
+    exec tuigreet --greeting 'Wallace Linux' --time --time-format '%Y-%m-%d %H:%M' ${OWNER:+--user "$OWNER"} --asterisks --cmd /usr/lib/wallace/wallace-niri-session
+}
+# "Unknown-1" is the firmware's framebuffer (simpledrm): the real display driver is about to take its place.
+ready() { ls /dev/dri/renderD* >/dev/null 2>&1 && grep -qx connected /sys/class/drm/card*-[!U]*/status 2>/dev/null; }
+
+case " $(cat /proc/cmdline) " in *" wallace.greeter=text "*) text "asked for on the kernel command line" ;; esac
+n=0; until ready; do n=$((n + 1)); [ $n -le $((WAIT_GPU * 5)) ] || text "no display with a render node after $WAIT_GPU s"; sleep 0.2; done
+
+# ReGreet goes straight to the password of the last user (skip_selection); before the first login that is the owner.
+mem=/var/lib/regreet/state.toml
+[ -s $mem ] || [ -z "$OWNER" ] || { printf 'last_user = "%s"\n\n[user_to_last_sess]\n%s = "Niri"\n' "$OWNER" "$OWNER" > $mem; }
+
+rm -rf "$D"; mkdir -p "$D"
+systemd-cat -t wallace-greeter niri -c /usr/lib/wallace/greeter/niri.kdl &
+niri=$!
+n=0
+until [ -e "$D/up" ]; do
+    n=$((n + 1))
+    if ! kill -0 $niri 2>/dev/null; then wait $niri; text "niri ended ($?) before the login window was up"; fi
+    if [ $n -gt $((WAIT_WINDOW * 5)) ]; then
+        kill $niri; sleep 2; kill -9 $niri 2>/dev/null; wait $niri
+        text "no login window after $WAIT_WINDOW s"
+    fi
+    sleep 0.2
+done
+say "login window up"
+wait $niri; rc=$?
+# ReGreet ends with 0 after it has handed greetd the session, and greetd starts that when this script ends.
+[ $rc = 0 ] && [ "$(cat "$D/rc" 2>/dev/null)" = 0 ] && exit 0
+text "the graphical login ended badly (niri $rc, regreet $(cat "$D/rc" 2>/dev/null || echo '?'))"

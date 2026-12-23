@@ -1,0 +1,17 @@
+# Wallace Linux: sleep (s2idle) for the J614s, on by default. See README.md.
+pkgname=wallace-sleep
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Suspend-to-idle on the J614s: the wallace-sleep command, its test, lid and power key"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(bash systemd python wallace-release)
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+    local u=$pkgdir/usr/lib/systemd/system
+    install -d "$u/multi-user.target.wants" "$u/sleep.target.requires"
+    ln -s ../wallace-sleep.service "$u/multi-user.target.wants/"
+    ln -s ../wallace-sleep-pre.service "$u/sleep.target.requires/"
+}

@@ -1,0 +1,12 @@
+# Keeps the system as it is before packages are upgraded. Not for plain installs: three of them would push out the copy from
+# before the last real update.
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Keeping this system in the boot menu...
+When = PreTransaction
+Exec = /usr/lib/wallace/wallace-snapshot take
+AbortOnFail

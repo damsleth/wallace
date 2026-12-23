@@ -1,0 +1,10 @@
+# The last hook of all: until here, an update that is cut off has to be done again.
+[Trigger]
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Noting that the update is complete...
+When = PostTransaction
+Exec = /usr/lib/wallace/wallace-snapshot finished

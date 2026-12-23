@@ -1,0 +1,149 @@
+From 50a501b5c83650dc48a8fdfcf2c3e97caa8d3e9b Mon Sep 17 00:00:00 2001
+From: CJ Damsleth <kim@damsleth.no>
+Date: Tue, 22 Dec 2026 15:37:25 +0100
+Subject: [PATCH 38/54] thunderbolt: apple: do not disable a T6040 port over a
+ healthy stop
+
+A review of the ordered stop found cases in which a port was disabled
+until the next boot with nothing wrong, and one in which power was still
+cut under a router that may run. All changes are for ordered_stop.
+
+A cable pull while the tunnelled PCIe host was not bound counted as a port
+that did not go down. Such a host has no port to stop. It probes
+asynchronously, though, so take its device lock first: a running probe
+finishes, and the port is then stopped as usual if the host did bind. If
+it did not, a driver override keeps a later probe from starting the port
+before the device is removed.
+
+A power domain that PMGR has off with BUSY still set in its word failed
+the stop. genpd reports a domain off only after the actual state reads 0,
+and the PMGR driver leaves such a BUSY as it is on T6040. Only warn, next
+to the message with the word.
+
+The co-processor's boot still waited 1 s for each answer, so a slow first
+start ended as a failed stop. Use macOS's 20 s from the boot on. Firmware
+that never answers now holds the port's lock for 20 s a step.
+
+A CIO reset that times out may still go through and start the co-processor
+later, but all power was cut. Keep the CIO domain on, as after an RTKit
+that does not initialize. This disables the port until a reboot, but not
+over an ordinary first start: the start has by then tried five times, and
+nothing on record shows five timeouts in a row on a working port. The
+reset driver returns the same error when the router was busy before the
+request and nothing was stored, so that case is held too. macOS never cuts
+the power here either; it waits up to 10 s, which is longer than the five
+attempts take.
+
+Also say in the error that the whole connector is off until a reboot.
+
+Not run on hardware.
+
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit 5d05e707d16d8942ea1a85fd33d1fee9def250cc)
+---
+ drivers/thunderbolt/apple.c | 37 +++++++++++++++++++++++++++++--------
+ 1 file changed, 29 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/thunderbolt/apple.c b/drivers/thunderbolt/apple.c
+index ec556429ab9f..efe77619f50a 100644
+--- a/drivers/thunderbolt/apple.c
++++ b/drivers/thunderbolt/apple.c
+@@ -410,8 +410,8 @@ static const struct apple_cio_hw apple_cio_t6040_hw = {
+ #define APPLE_CIO_SRAM_IOVA_BASE 0x10000000
+ 
+ #define APPLE_CIO_NHI_BOOT_TIMEOUT_MS 10000
+-/* ordered_stop: how long macOS waits for each answer to the router's power-off */
+-#define APPLE_CIO_POWEROFF_TIMEOUT_MS 20000
++/* ordered_stop: how long macOS waits for each answer of the router's co-processor */
++#define APPLE_CIO_RTKIT_TIMEOUT_MS 20000
+ #define APPLE_CIO_PCIEC_READY_DELAY_MS 300
+ 
+ /* Observation only: no extra control requests or downstream enumeration. */
+@@ -2357,6 +2357,7 @@ static int apple_nhi_usb3_tunnel_changed(struct tb_nhi *nhi, bool active)
+ /* Returns whether a tunnel was requested, for apple_cio_reopen_pcie_tunnel(). */
+ static bool apple_cio_stop_pcie_tunnel(struct apple_cio *acio)
+ {
++	struct platform_device *pcie_pdev;
+ 	bool requested;
+ 	int ret;
+ 
+@@ -2372,7 +2373,22 @@ static bool apple_cio_stop_pcie_tunnel(struct apple_cio *acio)
+ 
+ 	/* The NHI must remain alive to complete the tunneled reset handshake. */
+ 	mutex_lock(&acio->pcie_tunnel_lock);
+-	ret = apple_cio_quiesce_pcie_tunnel_locked(acio);
++	/*
++	 * ordered_stop acts on the result. The device lock lets a running probe
++	 * of the host finish first. A host that is not bound then has no port
++	 * to stop, and the override keeps a later probe from starting one.
++	 */
++	pcie_pdev = acio->ordered_stop ? apple_cio_find_pcie_tunnel(acio) : NULL;
++	if (pcie_pdev)
++		device_lock(&pcie_pdev->dev);
++	if (pcie_pdev && !device_is_bound(&pcie_pdev->dev))
++		ret = device_set_driver_override(&pcie_pdev->dev, "pcie-c-stopped");
++	else
++		ret = apple_cio_quiesce_pcie_tunnel_locked(acio);
++	if (pcie_pdev) {
++		device_unlock(&pcie_pdev->dev);
++		put_device(&pcie_pdev->dev);
++	}
+ 	mutex_unlock(&acio->pcie_tunnel_lock);
+ 	/* A stop comes here twice: the second try can finish a port the first left up. */
+ 	acio->pcie_stop_error = ret;
+@@ -4142,10 +4158,10 @@ static int apple_cio_domain_off(struct apple_cio *acio, unsigned int i)
+ 	/* Link removal only queues idle, and the mailbox lets go of its domain the same way. */
+ 	pm_runtime_suspend(pd);
+ 	ret = read_poll_timeout(dev_pm_genpd_is_on, on, !on, 1000, USEC_PER_SEC, false, pd);
+-	if (!ret)
+-		ret = apple_pmgr_ps_verify_off(pd);
+ 	if (ret)
+ 		dev_err(acio->dev, "power domain %u did not go off: %d\n", i, ret);
++	else if (apple_pmgr_ps_verify_off(pd)) /* logs the word: BUSY can stay set in it */
++		dev_warn(acio->dev, "power domain %u is off, but its PMGR word is not clear\n", i);
+ 	return ret;
+ }
+ 
+@@ -4170,11 +4186,10 @@ static int apple_cio_ordered_off(struct apple_cio *acio)
+ 		ret = apple_cio_domain_off(acio, 1);
+ 	if (!ret)
+ 		ret = apple_cio_domain_off(acio, 2);
+-	/* An ERR_PTR: the CIO reset started the CPU, but there is no RTKit to stop it with. */
++	/* An ERR_PTR: the CIO reset may have started the CPU, but there is no RTKit to stop it. */
+ 	if (!ret && IS_ERR(acio->rtk))
+ 		ret = PTR_ERR(acio->rtk);
+ 	if (!ret && acio->rtk) {
+-		apple_rtkit_set_handshake_timeout(acio->rtk, APPLE_CIO_POWEROFF_TIMEOUT_MS);
+ 		ret = apple_rtkit_poweroff(acio->rtk);
+ 		if (ret)
+ 			dev_err(acio->dev, "the router's co-processor did not power off: %d\n",
+@@ -4208,7 +4223,8 @@ static int apple_cio_ordered_off(struct apple_cio *acio)
+ 	/* Nor may a new bind, which knows nothing of this, start the router. */
+ 	if (device_set_driver_override(acio->dev, "router-not-stopped"))
+ 		dev_warn(acio->dev, "do not bind this device again before a reboot\n");
+-	dev_err(acio->dev, "the router did not stop (%d): it stays powered, port disabled until reboot\n",
++	dev_err(acio->dev,
++		"the router did not stop (%d) and stays powered: the whole USB-C connector is off until a reboot, USB and displays too\n",
+ 		ret);
+ 	return -EHOSTDOWN;
+ }
+@@ -4439,6 +4455,8 @@ static int apple_cio_start(struct apple_cio *acio)
+ 	if (ret) {
+ 		dev_err(acio->dev, "ACIO block failed to start: %d (attempt %d/%d, total %lld ms)\n",
+ 			ret, attempts, attempts, ktime_ms_delta(ktime_get(), reset_start));
++		/* The request may still go through: ordered_stop must not cut the power. */
++		acio->rtk = ERR_PTR(ret);
+ 		goto remove_links;
+ 	}
+ 	if (i) {
+@@ -4501,6 +4519,9 @@ static int apple_cio_start(struct apple_cio *acio)
+ 		dev_err(acio->dev, "Failed to initialize RTKit: %d\n", ret);
+ 		goto remove_links;
+ 	}
++	/* For the boot and the power-off: a slow boot must not end as a failed stop. */
++	if (acio->ordered_stop)
++		apple_rtkit_set_handshake_timeout(acio->rtk, APPLE_CIO_RTKIT_TIMEOUT_MS);
+ 
+ 	ret = apple_rtkit_boot(acio->rtk);
+ 	if (ret) {
+

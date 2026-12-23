@@ -1,0 +1,14 @@
+/* Wallace Linux: bar style, one per theme (branding/themes). ~/.config/waybar/style.css replaces it. */
+* { font-family: "Noto Sans", "Symbols Nerd Font", sans-serif; font-size: 13px; min-height: 0; }
+window#waybar { background: alpha(@bg@, 0.90); color: @fg@; }
+#image.wallace { padding: 0 6px 0 10px; }
+#workspaces button { padding: 0 7px; color: @muted@; border-radius: 0; }
+#workspaces button.focused, #workspaces button.active { color: @fg@; box-shadow: inset 0 -2px @ring@; }
+#workspaces button:hover { background: @sel_bg@; color: @sel_fg@; }
+#window { color: @fg_soft@; }
+#clock, #wireplumber, #network, #bluetooth, #backlight, #power-profiles-daemon, #battery, #tray, #window { padding: 0 8px; }
+#battery.warning:not(.charging) { color: @warn@; }
+#battery.critical:not(.charging) { color: @urgent@; }
+#wireplumber.muted, #network.disconnected { color: @muted@; }
+tooltip { background: @surface@; border: 1px solid @ring@; }
+tooltip label { color: @fg@; }

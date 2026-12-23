@@ -1,0 +1,10 @@
+[Unit]
+Description=Compressed swap in memory (zram)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/wallace/wallace-zram
+
+[Install]
+WantedBy=multi-user.target

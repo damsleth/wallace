@@ -1,0 +1,13 @@
+#!/bin/sh
+# Wallace Linux: the three locales, and the language for ssh and other sessions that read /etc/environment but not
+# /etc/locale.conf. Both files belong to other packages (glibc, pam), so wallace-release edits them from its install
+# script. Changes nothing when they are right. LC_ALL and LANGUAGE stay unset: they would override LC_TIME.
+set -eu
+gen=0
+for l in en_US en_DK nb_NO; do
+    if grep -q "^# *$l\.UTF-8 " /etc/locale.gen; then sed -i "s/^# *\($l\.UTF-8 \)/\1/" /etc/locale.gen; gen=1; fi
+    locale -a | grep -qix "$l\.utf-\{0,1\}8" || gen=1
+done
+[ $gen = 0 ] || locale-gen >/dev/null
+# Only where nobody has chosen a language there yet.
+grep -Eq '^(LANG|LANGUAGE|LC_[A-Z]+)=' /etc/environment 2>/dev/null || cat /etc/locale.conf >> /etc/environment

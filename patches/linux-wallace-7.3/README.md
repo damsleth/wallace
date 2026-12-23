@@ -1,37 +1,24 @@
-# Wallace Linux 7.3 carries
+# Wallace kernel patches for Linux 7.3: the kernel in the releases
 
-These patches apply in order with `git am` to Aurora commit [`ce759008`](https://github.com/aurora-silicon/linux). The daily kernel additionally merges mainline `v7.3.3`.
+These patches apply in order with `git am` to commit
+[`ce759008`](https://github.com/aurora-silicon/linux/commit/ce759008810c67190920e0aa617b3c5f26098cb2) of Aurora's kernel. How to build
+it: [docs/building.md](../../docs/building.md).
 
-| Patch | Subject | Author |
+| Patch | What it does | Author |
 |---|---|---|
-| 0001 | Skip locked EL2 guest-timer and vGIC writes | CJ Damsleth |
-| 0002 | Stop inherited non-adoptable ANS before booting | CJ Damsleth |
-| 0003 | Allow WAKEUP as the only bare SPMI command | CJ Damsleth |
-| 0004 | Keep cpu@10105 as a disabled placeholder | CJ Damsleth |
-| 0005 | Report ANS crashes on NVMe root | CJ Damsleth |
-| 0006 | Bind sn201202x only on request | CJ Damsleth |
-| 0007 | Admit the 26.5.2 GPU firmware | CJ Damsleth |
-| 0008 | Match macOS fast-die caps | CJ Damsleth |
-| 0009 | Expose read-only fast-die limiter state | CJ Damsleth |
-| 0010 | Keep sleep-retained PMP entries on | CJ Damsleth |
-| 0011 | Refuse conflicting PMP sleep policies | CJ Damsleth |
+| 0001 | Skips timer and interrupt registers that are locked on this chip | CJ Damsleth |
+| 0002 | Stops an SSD controller that the boot loader left running, before Linux starts it again | CJ Damsleth |
+| 0003 | Allows only the wake-up command on the power chip bus | CJ Damsleth |
+| 0004 | Keeps a processor core that this Mac does not have in the device tree, switched off | CJ Damsleth |
+| 0005 | Reports a crash of the SSD controller when the system runs from it | CJ Damsleth |
+| 0006 | Starts the USB-C port driver only when asked to | CJ Damsleth |
+| 0007 | Accepts the graphics firmware of macOS 26.5.2 | CJ Damsleth |
+| 0008 | Uses the same graphics temperature limits as macOS | CJ Damsleth |
+| 0009 | Shows the state of those limits (read only) | CJ Damsleth |
+| 0010 | Keeps parts that must stay on during sleep switched on | CJ Damsleth |
+| 0011 | Refuses contradictory sleep settings for such parts | CJ Damsleth |
 
-## Not published here yet
+A kernel built from these commits has run on our Mac. The files attached to the releases have not.
 
-These carries are the 7.3 daily line. Some features that work in the lab need changes that are not in this repository.
-
-From a newer branch, based on Aurora's `aurora-edge-20261217-1238` tag:
-
-- internal speakers (the J614 speaker-protection interface and its -30 dB ceiling);
-- camera, hardware video decoding, sleep and thermal policy, and headphone playback, which has only been tested there;
-- USB 3 host on the right-hand port;
-- HDMI output (it also needs an m1n1 change).
-
-Their device trees are left out too, because they build only on that branch.
-
-On top of the daily line: the native internal display (3024x1890 at 120 Hz) needs three more kernel patches and an m1n1
-change. Without them the panel stays on the boot framebuffer, which is the driver's fallback.
-
-The one edge patch published so far is
-[`wallace73-edge-adt-sysfs-seed-copy.patch`](../wallace73-edge-adt-sysfs-seed-copy.patch), a boot fix for the driver on
-that tag. It is optional: the build script keeps `APPLE_ADT_SYSFS` off.
+The speakers, camera, video decoder, sleep, USB, HDMI and the driver for the built-in display need more patches than these. They are in
+[linux-wallace-beta3.3](../linux-wallace-beta3.3/README.md), the kernel of the system image.

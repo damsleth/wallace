@@ -1,0 +1,53 @@
+From 21a7319626e69c9943c28447303ad944f040071c Mon Sep 17 00:00:00 2001
+From: Nick <nekreshen@yandex.ru>
+Date: Mon, 21 Dec 2026 20:19:50 +0700
+Subject: [PATCH 28/54] media: apple: isp: defer initial firmware start on
+ T8142
+
+T8142 (M5, J813/J815/J704) uses resident_fw + fw_restart with a 5 s idle
+timeout and full dart-isp apple,dapf-ranges replay in t8142-j813-isp.dtsi,
+matching T8140 (apple_isp_hw_t8140). Enable .deferred_start = true on
+apple_isp_hw_t8142 so the ISP firmware and ANE peer endpoint stay off
+during probe and boot on demand on the first V4L2 open instead.
+
+If an older DTB omits apple,dapf-ranges on isp_dart0,
+apple_isp_select_hw() clears fw_restart and deferred_start and falls back
+to resident probe boot.
+
+Tested on MacBook Air 15-inch M5 (apple,j815): probe registers /dev/video0
+without booting ISP or ANE firmware, first open detects IMX958 + LSC +
+MLVNR and streams 1280x720@30, idle power-down after 5 s unsets the ANE
+endpoint cleanly, and subsequent 1920x1080@30 and 1920x1080@60 streams
+restart cleanly.
+
+Signed-off-by: Nick <nekreshen@yandex.ru>
+(cherry picked from commit d6206ce8fbd19dc814bab07be711c0fb74932510)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit cdcfc8628e014526bee1632172dab195bedcec91)
+---
+ drivers/media/platform/apple/isp/isp-drv.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/platform/apple/isp/isp-drv.c b/drivers/media/platform/apple/isp/isp-drv.c
+index 3556b9cbcc03..a006829c5fac 100644
+--- a/drivers/media/platform/apple/isp/isp-drv.c
++++ b/drivers/media/platform/apple/isp/isp-drv.c
+@@ -1794,12 +1794,13 @@ static const struct apple_isp_hw apple_isp_hw_t8142 = {
+ 	.capture_meta_size = ISP_CAPTURE_META_SIZE_T8140,
+ 	.resident_fw = true,
+ 	/*
+-	 * As on T6040: the firmware starts at probe to detect the camera and
+-	 * stops again, each stream starts it from its own memory, and it stays
+-	 * up for 5 s after a stream. The coprocessor is quiesced before its
+-	 * domains go off.
++	 * As on T8140: defer the first firmware boot until a client opens the
++	 * camera, restart each stream from its own memory, and keep it up for
++	 * 5 s after a stream. The coprocessor is quiesced before its domains
++	 * go off.
+ 	 */
+ 	.fw_restart = true,
++	.deferred_start = true,
+ 	.fw_idle_ms = 5000,
+ 	/* The J813 IMX958 runs the xx24 setfile 2224_01, as T6040 does. */
+ 	.setfile_stride_fixup = true,
+

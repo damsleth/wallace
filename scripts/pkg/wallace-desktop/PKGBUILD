@@ -1,0 +1,52 @@
+# Wallace Linux: the desktop. niri, its bar, launcher, notifications, lock and terminal in Wallace's colours, the
+# graphical login (ReGreet on niri, with tuigreet as the fallback), the laptop keys and the everyday programs.
+# fuzzel, waybar and swaylock own their files in /etc/xdg, so ours live in /etc/xdg/wallace, which comes first in
+# XDG_CONFIG_DIRS (environment.d). A file in ~/.config still wins over both. kitty reads /etc/xdg/kitty only, where its
+# package has no file.
+pkgname=wallace-desktop
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace Linux desktop: niri session, graphical login, laptop keys and default programs"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(wallace-release wallace-branding
+    niri xwayland-satellite xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs
+    greetd greetd-regreet greetd-tuigreet
+    waybar fuzzel mako swaylock swayidle swaybg libnotify brightnessctl playerctl
+    kitty zsh starship tmux neovim ripgrep fd fzf eza bat zoxide jq btop github-cli git stow gum
+    wl-clipboard xdg-utils cliphist satty grim slurp wf-recorder gnome-calculator
+    gnome-keyring libsecret polkit-gnome dconf gnome-themes-extra
+    pipewire pipewire-alsa pipewire-pulse pipewire-jack wireplumber rtkit pavucontrol
+    bluetui networkmanager
+    noto-fonts noto-fonts-emoji ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols adwaita-cursors adwaita-icon-theme
+    gsettings-desktop-schemas nautilus gvfs papers loupe gnome-text-editor file-roller firefox mpv fastfetch
+    fakeroot) # makepkg in wallace extras
+install=wallace-desktop.install
+backup=(etc/niri/config.kdl etc/pam.d/wallace-greetd etc/wallace/greetd.toml etc/wallace/regreet.toml etc/wallace/regreet.css
+    etc/xdg/kitty/kitty.conf etc/xdg/wallace/{waybar/config.jsonc,fuzzel/fuzzel.ini,mako/config,satty/config.toml,swaylock/config,mimeapps.list})
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+    # Colours: branding/themes/<theme>.sh, which wallace-repo.sh copies in beside this file. @name@ in a template becomes
+    # #rrggbb, @name:hex@ the same without the #. The lock and the login screen are dark in both themes.
+    local t f T=$pkgdir/usr/share/wallace/themes
+    for t in dark light; do
+        sed -n 's/^\([a-z0-9_]*\)=#\([0-9a-f]*\)$/s,@\1@,#\2,g; s,@\1:hex@,\2,g/p' "$startdir/themes/$t.sh" > "$srcdir/$t.sed"
+        mkdir -p "$T/$t"
+        for f in "$startdir"/templates/*; do sed -f "$srcdir/$t.sed" "$f" > "$T/$t/${f##*/}"; done
+    done
+    for f in 3024x1890 3440x1440; do
+        ln -s "../../../backgrounds/wallace/wallace-$f.jpg" "$T/dark/wallpaper-$f.jpg"
+        ln -s "../../../backgrounds/wallace/wallace-light-$f.jpg" "$T/light/wallpaper-$f.jpg"
+    done
+    sed -i -f "$srcdir/dark.sed" "$pkgdir"/etc/wallace/regreet.css "$pkgdir/etc/xdg/wallace/swaylock/config" \
+        "$pkgdir/usr/lib/wallace/greeter/niri.kdl" "$pkgdir/usr/lib/environment.d/50-wallace.conf"
+    if grep -rnE '@[a-z0-9_]+(:hex)?@' "$pkgdir"; then echo "no theme has the colour above" >&2; return 1; fi
+    # Programs that only clutter the launcher: hidden by an entry of the same name in a directory that comes first in
+    # XDG_DATA_DIRS. They still run from a terminal.
+    local d=$pkgdir/usr/share/wallace/hidden/applications; mkdir -p "$d"
+    for n in qv4l2 qvidcap tuned-gui vim xgps xgpsspeed avahi-discover bssh bvnc; do
+        printf '[Desktop Entry]\nType=Application\nName=%s\nNoDisplay=true\n' "$n" > "$d/$n.desktop"
+    done
+}

@@ -1,0 +1,30 @@
+#!/bin/sh
+# wallace menu      programs, theme, text size, network, clipboard, recording, update and power in one list (Cmd+Space)
+# Every line only starts something that also works alone. Extras and Set up are there when a package brings the command.
+set -u
+CMD=/usr/lib/wallace/cmd
+pick() { p=$1; shift; printf '%s\n' "$@" | fuzzel --dmenu --only-match --lines $# --width 24 --prompt "" --placeholder "$p"; }
+popup() { exec kitty --app-id wallace-popup "$@"; }
+stay() { exec kitty --title "wallace $1" sh -c '"$@"; printf "\nPress Enter to close this window. "; read -r _' sh wallace "$@"; }
+rec="Record screen"; ! pgrep -u "$(id -u)" -x wf-recorder >/dev/null || rec="Stop recording"
+set -- "Apps" "Theme" "Text size" "Wi-Fi" "Bluetooth" "Clipboard history" "Clear clipboard history" "$rec" "Annotate" "Update"
+[ ! -x $CMD/extras ] || set -- "$@" "Install extras"
+[ ! -x $CMD/setup ] || set -- "$@" "Set up"
+case $(pick Wallace "$@" "Keys" "Power") in
+    Apps) exec fuzzel ;;
+    Theme) case $(pick Theme Dark Light) in Dark) exec wallace theme dark ;; Light) exec wallace theme light ;; esac ;;
+    "Text size")
+        case $(pick "Text size" "100 %" "125 %" "150 %") in "100 %") n=1 ;; "125 %") n=1.25 ;; "150 %") n=1.5 ;; *) exit 0 ;; esac
+        exec gsettings set org.gnome.desktop.interface text-scaling-factor $n ;;
+    Wi-Fi) popup nmtui ;;
+    Bluetooth) popup bluetui ;;
+    "Clipboard history") exec wallace clipboard ;;
+    "Clear clipboard history") exec wallace clipboard clear ;;
+    "$rec") exec wallace record ;;
+    Annotate) exec wallace annotate ;;
+    Update) stay update ;;
+    "Install extras") stay extras ;;
+    "Set up") stay setup ;;
+    Keys) exec niri msg action show-hotkey-overlay ;;
+    Power) exec wallace-power ;;
+esac

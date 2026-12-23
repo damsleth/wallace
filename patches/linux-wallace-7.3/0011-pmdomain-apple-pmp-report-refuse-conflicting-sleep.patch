@@ -7,11 +7,9 @@ Subject: [PATCH 11/11] pmdomain: apple: pmp-report: refuse conflicting sleep
 Refuse an entry with both apple,sleep-retained and apple,release-for-sleep
 at probe, as pmgr-pwrstate refuses conflicting power policies. Log each
 sleep-retained entry once ("pmp-report: %s kept on for system sleep"):
-the string doubles as the Wallace image preflight's marker that a kernel
+the string doubles as a marker in the image that a kernel
 honours the property, since a DTB that sets it on an older kernel would
 be ignored silently.
-
-Wallace ticket 2019.
 
 Signed-off-by: CJ Damsleth <kim@damsleth.no>
 ---
@@ -37,7 +35,7 @@ index 9106e55b023e0..c021b8ea93938 100644
  		goto err_free;
  	}
  
-+	/* Also the preflight's marker that this kernel honours the property. */
++	/* Also the marker in the Image that this kernel honours the property. */
 +	if (ent->sleep_retained)
 +		dev_info(dev, "pmp-report: %s kept on for system sleep\n", ent->genpd.name);
 +

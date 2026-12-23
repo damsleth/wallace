@@ -1,0 +1,23 @@
+# Wallace Linux: the internal speakers behind their protection (wallace-audio), the camera (wallace-camera), and the
+# players' and browsers' settings for the hardware video decoder.
+# The camera's tuning file is Apple's and in no package: the root builder installs it.
+pkgname=wallace-media
+pkgver=${WALLACE_PKGVER:?set by scripts/pkg/wallace-repo.sh}
+pkgrel=1
+pkgdesc="Wallace Linux: protected speakers, camera and hardware video decoding on the J614s"
+arch=(any)
+url="https://github.com/damsleth/wallace"
+license=(MIT)
+depends=(wallace-release python bash sudo kmod alsa-utils speakerguardd-v2 aurora-speaker-upgrade aurora-audio
+    alsa-ucm-conf-aurora avd-fw libva-v4l2-request-avd ffmpeg v4l-utils xdg-desktop-portal)
+install=wallace-media.install
+backup=(etc/mpv/mpv.conf etc/firefox/policies/policies.json)
+
+check() {
+    python3 -I "$startdir/test-wallace-audio.py" "$startdir/root/usr/bin/wallace-audio"
+    bash "$startdir/test-wallace-media.sh" "$startdir/root"
+}
+
+package() {
+    cp -rT "$startdir/root" "$pkgdir"
+}

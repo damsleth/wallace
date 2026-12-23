@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+ OR MIT
 /*
- * Ticket 2016, offline trial candidate for daily base 67a6fea7 only.
+ * Offline trial candidate for daily base 67a6fea7 only.
  * Inherits the daily profile and J614s PHY trims from profile 2. Never boot without an exact-object review,
  * the hpm2 first-read dependency and the recorded USB trial gates.
  *

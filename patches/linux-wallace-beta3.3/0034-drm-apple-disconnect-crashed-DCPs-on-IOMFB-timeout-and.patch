@@ -1,0 +1,798 @@
+From 10c3edda19536ed011eac7b82b5c467cc4c1e1a1 Mon Sep 17 00:00:00 2001
+From: AxxzyWasTaken <axxzytte@gmail.com>
+Date: Sun, 20 Dec 2026 23:44:30 +0000
+Subject: [PATCH 34/54] drm/apple: disconnect crashed DCPs on IOMFB timeout and
+ cap EDID failures
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When an IOMFB transaction times out (iomfb_queue_timeout()), the driver
+marks dcp->crashed = true so dcp_crtc_mode_fixup() refuses every
+subsequent modeset with -EINVAL, but unlike dcp_rtk_crashed() it never
+clears connector->connected, drops peer reservations, or queues a
+hotplug notification. Because dcp_connector_connected() and
+dcp_get_modes() also ignore dcp->crashed, a crashed external DCP stays
+reported connected with stale modes and DRM_LINK_STATUS_BAD while
+dcp_crtc_mode_fixup() rejects every multi-output atomic commit with
+-EINVAL — keeping healthy sibling displays and the internal panel dark.
+Meanwhile, every userspace GETCONNECTOR reprobe calls
+dcpavserv_copy_edid() against the crashed DCP, hitting -EIO in AFK TX
+and looping unthrottled warnings at ~20/s.
+
+Handle IOMFB timeout crashes cleanly while preserving internal-panel
+sleep recovery and bound repeated EDID read failures:
+- After iomfb_queue_timeout() marks dcp->crashed (when not quiescing),
+  drop dual-pipe peer reservations via dcp_peer_drop() without setting
+  peer_unbinding (so a restarted DCP can reserve a peer again), clear
+  con->connected for external displays (leaving main_display intact so
+  sleep restart restores it), invalidate live EDID, and queue hotplug.
+- Report crashed DCPs as disconnected in dcp_connector_connected() and
+  dcp_hotplug() (preserving connector->connected on main_display),
+  return zero modes in dcp_get_modes(), skip _dcp_poweron() in
+  dcp_poweron(), and return -ENODEV immediately in dcpavserv_copy_edid().
+- On successful deep-sleep firmware restart after a crash
+  (dcp_s2r_restart_done()), restore main_display's connector->connected
+  and queue hotplug so userspace probes the recovered display again.
+- Track consecutive hard EDID read failures (and exhausted -ENODATA
+  probes) per dcpavserv service epoch and suppress retries after
+  DCPAVSERV_EDID_RETRIES until a new service epoch or successful read
+  resets the counter.
+- Add KUnit coverage for iomfb_queue_timeout() (external disconnect,
+  quiescing exception, and main_display sleep-restart recovery) and
+  dcp_get_modes() EDID failure capping, and update the apple-dcp host
+  selftest fixtures (edid.py, rate.py, recovery.py).
+
+Fixes: #7140
+Signed-off-by: AxxzyWasTaken <axxzytte@gmail.com>
+(cherry picked from commit 740d23a65394b7ee0defb9d9c796dbb95bd45c7e)
+Signed-off-by: CJ Damsleth <kim@damsleth.no>
+(cherry picked from commit baf4106d47cc8fd970b5a54ea9f51cd9c51ca58c)
+---
+ drivers/gpu/drm/apple/dcp-internal.h          |   2 +
+ drivers/gpu/drm/apple/dcp-peer-v26_6.inc      |  27 ++++
+ drivers/gpu/drm/apple/dcp.c                   |  18 ++-
+ drivers/gpu/drm/apple/dcp.h                   |   1 +
+ .../gpu/drm/apple/epic/dpavservep-v14-test.c  | 118 ++++++++++++++++
+ drivers/gpu/drm/apple/epic/dpavservep.c       |  27 ++++
+ drivers/gpu/drm/apple/epic/dpavservep.h       |   6 +
+ drivers/gpu/drm/apple/hotplug-test.c          | 130 ++++++++++++++++++
+ drivers/gpu/drm/apple/iomfb.c                 |  48 ++++++-
+ .../selftests/drivers/gpu/apple-dcp/edid.py   |   4 +-
+ .../selftests/drivers/gpu/apple-dcp/rate.py   |   4 +-
+ .../drivers/gpu/apple-dcp/recovery.py         |  14 +-
+ 12 files changed, 388 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+index dbda8a2b5c33..c2327703d201 100644
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -2451,6 +2451,8 @@ int dcp_panel_clear_layer0_curve(struct apple_dcp *dcp);
+ bool apple_dcp_cursor_plane(struct device *dev, struct apple_dcp *dcp,
+ 			    const unsigned long *iomfb_surfaces,
+ 			    unsigned long top_surf);
++void iomfb_queue_timeout(struct work_struct *work);
++void dcp_s2r_restart_done(struct apple_dcp *dcp, int ret);
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_DRM_APPLE_KUNIT_TEST)
+diff --git a/drivers/gpu/drm/apple/dcp-peer-v26_6.inc b/drivers/gpu/drm/apple/dcp-peer-v26_6.inc
+index 0f7614185935..0880aa0a7eb3 100644
+--- a/drivers/gpu/drm/apple/dcp-peer-v26_6.inc
++++ b/drivers/gpu/drm/apple/dcp-peer-v26_6.inc
+@@ -201,6 +201,33 @@ void dcp_peer_bound_26_6(struct apple_dcp *dcp)
+ 	dcp->peer_unbinding = false;
+ }
+ 
++void dcp_peer_drop(struct apple_dcp *dcp)
++{
++	guard(mutex)(&dcp_peer_lock);
++	if (dcp->peer_reserved) {
++		struct apple_dcp *peer = dcp->peer_reserved;
++
++		peer->peer_owner = NULL;
++		memset(&peer->peer_tiling, 0,
++		       sizeof(peer->peer_tiling));
++		dcp->peer_reserved = NULL;
++		dcp->peer_active = false;
++		memset(&dcp->peer_tiling, 0, sizeof(dcp->peer_tiling));
++		dcp_fabric_pmp_idle(peer);
++	}
++	if (dcp->peer_owner) {
++		struct apple_dcp *owner = dcp->peer_owner;
++
++		memset(&owner->peer_tiling, 0,
++		       sizeof(owner->peer_tiling));
++		memset(&dcp->peer_tiling, 0, sizeof(dcp->peer_tiling));
++		owner->peer_reserved = NULL;
++		owner->peer_active = false;
++		dcp->peer_owner = NULL;
++		dcp_fabric_pmp_idle(owner);
++	}
++}
++
+ static void dcp_peer_forget(struct apple_dcp *dcp)
+ {
+ 	guard(mutex)(&dcp_peer_lock);
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 866e88da88ed..98b628f750da 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -7761,6 +7761,9 @@ int dcp_poweron(struct platform_device *pdev)
+ 	if (dcp_t6041_dpms_capable(dcp) && dcp_dpms_power_on(dcp))
+ 		return 0;
+ 
++	if (READ_ONCE(dcp->crashed))
++		return -EIO;
++
+ 	if (dcp_is_typec_output(dcp)) {
+ 		/* This CRTC now owns the current Type-C display session. */
+ 		dcp_typec_claim(dcp);
+@@ -7826,6 +7829,9 @@ int dcp_poweron(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	if (READ_ONCE(dcp->crashed))
++		return -EIO;
++
+ 	_dcp_poweron(dcp);
+ 	if (dcp->avep)
+ 		av_service_connect(dcp);
+@@ -15204,9 +15210,10 @@ static int dcp_s2r_refused_domains_off(struct apple_dcp *dcp)
+ 	return ret ?: dcp_s2r_domains_off(dcp);
+ }
+ 
+-static void dcp_s2r_restart_done(struct apple_dcp *dcp, int ret)
++VISIBLE_IF_KUNIT void dcp_s2r_restart_done(struct apple_dcp *dcp, int ret)
+ {
+ 	bool ext = dcp_s2r_ext_capable(dcp);
++	bool was_crashed = READ_ONCE(dcp->crashed);
+ 
+ 	dcp_s2r_put_darts(dcp);
+ 	/* An attached display's crossbar output; its link reconnects from the Type-C work. */
+@@ -15222,6 +15229,15 @@ static void dcp_s2r_restart_done(struct apple_dcp *dcp, int ret)
+ 	WRITE_ONCE(dcp->crashed, false);
+ 	WRITE_ONCE(dcp->s2r_fw_down, false);
+ 	iomfb_pause_presentation(dcp, false);
++	if (was_crashed) {
++		struct apple_connector *con = READ_ONCE(dcp->connector);
++
++		if (con) {
++			if (dcp->main_display)
++				WRITE_ONCE(con->connected, true);
++			dcp_queue_hotplug(con);
++		}
++	}
+ 	if (ext && !READ_ONCE(dcp->typec_work_enabled))
+ 		dcp_enable_typec_work(dcp);
+ 	if (ext && !dcp_is_typec_output(dcp) && dcp->hdmi_hpd &&
+diff --git a/drivers/gpu/drm/apple/dcp.h b/drivers/gpu/drm/apple/dcp.h
+index fa8f904cf748..adb7e13dbf0a 100644
+--- a/drivers/gpu/drm/apple/dcp.h
++++ b/drivers/gpu/drm/apple/dcp.h
+@@ -291,6 +291,7 @@ bool dcp_peer_swap_complete_26_6(struct apple_dcp *dcp, u32 swap_id);
+ int dcp_peer_stop_26_6(struct apple_dcp *dcp);
+ void dcp_peer_release_26_6(struct apple_dcp *dcp);
+ void dcp_peer_bound_26_6(struct apple_dcp *dcp);
++void dcp_peer_drop(struct apple_dcp *dcp);
+ 
+ bool dcp_notch_mode_known(struct apple_dcp *dcp, const struct drm_display_mode *mode);
+ 
+diff --git a/drivers/gpu/drm/apple/epic/dpavservep-v14-test.c b/drivers/gpu/drm/apple/epic/dpavservep-v14-test.c
+index c1e06f94af4b..1d60461033b3 100644
+--- a/drivers/gpu/drm/apple/epic/dpavservep-v14-test.c
++++ b/drivers/gpu/drm/apple/epic/dpavservep-v14-test.c
+@@ -10,6 +10,11 @@
+ #include <kunit/device.h>
+ #include <kunit/static_stub.h>
+ #include <kunit/test.h>
++#include <drm/drm_atomic_state_helper.h>
++#include <drm/drm_kunit_helpers.h>
++#include <linux/platform_device.h>
++
++#include "../connector.h"
+ 
+ #define AV14_OPEN	4
+ #define AV14_CLOSE	5
+@@ -37,6 +42,7 @@ struct av14_test {
+ 	enum av14_meanwhile during_open;
+ 	unsigned int reads;
+ 	bool read_valid;
++	int read_err;
+ };
+ 
+ static struct av14_test *av14_current;
+@@ -100,6 +106,8 @@ static const struct drm_edid *av14_read(struct apple_epic_service *service)
+ 	u8 sum = 0;
+ 
+ 	av14_current->reads++;
++	if (av14_current->read_err)
++		return ERR_PTR(av14_current->read_err);
+ 	block[18] = 1;	/* EDID 1.3 */
+ 	block[19] = 3;
+ 	for (i = 0; i < EDID_LENGTH - 1; i++)
+@@ -112,6 +120,7 @@ static void av14_stop(void *data)
+ {
+ 	struct apple_dcp *dcp = data;
+ 
++	cancel_delayed_work_sync(&dcp->dcpavserv.edid_retry_wq);
+ 	cancel_work_sync(&dcp->dcpavserv.close_wq);
+ }
+ 
+@@ -154,8 +163,10 @@ static struct av14_test *av14_setup(struct kunit *test, bool native)
+ 	mutex_init(&t->dcp->dcpavserv.lock);
+ 	spin_lock_init(&t->dcp->hdr.lock);
+ 	INIT_WORK(&t->dcp->dcpavserv.close_wq, dcpavserv_close_work);
++	INIT_DELAYED_WORK(&t->dcp->dcpavserv.edid_retry_wq, dcpavserv_edid_retry_work);
+ 	/* Queued work runs here, in test context: av14_run_close_work() */
+ 	disable_work(&t->dcp->dcpavserv.close_wq);
++	disable_delayed_work(&t->dcp->dcpavserv.edid_retry_wq);
+ 	t->ep.dcp = t->dcp;
+ 	spin_lock_init(&t->svc.lock);
+ 	t->svc.ep = &t->ep;
+@@ -484,6 +495,111 @@ static void av14_detach(struct kunit *test)
+ 	KUNIT_EXPECT_TRUE(test, t->svc.torndown);
+ }
+ 
++/* A crashed DCP skips AFK EDID reads immediately with -ENODEV. */
++static void av14_crashed_skips_edid_copy(struct kunit *test)
++{
++	struct av14_test *t = av14_setup(test, true);
++	u64 epoch = 0;
++	const struct drm_edid *edid;
++
++	WRITE_ONCE(t->dcp->crashed, true);
++	edid = dcpavserv_copy_edid(t->dcp, 0, &epoch);
++	KUNIT_EXPECT_TRUE(test, IS_ERR(edid));
++	KUNIT_EXPECT_EQ(test, PTR_ERR(edid), -ENODEV);
++	KUNIT_EXPECT_EQ(test, t->ncalls, 0U);
++	KUNIT_EXPECT_EQ(test, t->reads, 0U);
++}
++
++static const struct drm_connector_funcs av14_connector_funcs = {
++	.reset = drm_atomic_helper_connector_reset,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
++/* dcp_get_modes() caps repeated hard EDID failures per epoch without capping -ESTALE/-ENODEV. */
++static void av14_edid_failure_cap(struct kunit *test)
++{
++	struct av14_test *t = av14_setup(test, true);
++	struct drm_device *drm;
++	struct apple_connector *con;
++	struct platform_device *pdev;
++	struct dcp_display_mode mode = {
++		.mode = {
++			.clock = 148500,
++			.hdisplay = 1920,
++			.hsync_start = 2008,
++			.hsync_end = 2052,
++			.htotal = 2200,
++			.vdisplay = 1080,
++			.vsync_start = 1084,
++			.vsync_end = 1089,
++			.vtotal = 1125,
++			.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
++		},
++	};
++	unsigned int i, base_reads;
++	int ret;
++
++	drm = __drm_kunit_helper_alloc_drm_device(test, t->dcp->dev, sizeof(*drm), 0,
++						  DRIVER_MODESET | DRIVER_ATOMIC);
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, drm);
++	con = kunit_kzalloc(test, sizeof(*con), GFP_KERNEL);
++	pdev = kunit_kzalloc(test, sizeof(*pdev), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, con);
++	KUNIT_ASSERT_NOT_NULL(test, pdev);
++	ret = drmm_connector_init(drm, &con->base, &av14_connector_funcs,
++				  DRM_MODE_CONNECTOR_DisplayPort, NULL);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	apple_connector_edid_init(con);
++	mutex_init(&t->dcp->modes_lock);
++	spin_lock_init(&t->dcp->metadata.lock);
++	t->dcp->connector = con;
++	t->dcp->modes = &mode;
++	t->dcp->nr_modes = 1;
++	t->dcp->modes_admitted = true;
++	con->dcp = pdev;
++	con->edid_live = true;
++	platform_set_drvdata(pdev, t->dcp);
++
++	/* -ESTALE and -ENODEV must not trigger the per-epoch failure cap. */
++	t->read_err = -ESTALE;
++	mutex_lock(&drm->mode_config.mutex);
++	for (i = 0; i < DCPAVSERV_EDID_RETRIES + 2; i++)
++		dcp_get_modes(&con->base);
++	KUNIT_EXPECT_EQ(test, t->reads, (unsigned int)(DCPAVSERV_EDID_RETRIES + 2));
++
++	t->read_err = -ENODEV;
++	base_reads = t->reads;
++	for (i = 0; i < DCPAVSERV_EDID_RETRIES + 2; i++)
++		dcp_get_modes(&con->base);
++	KUNIT_EXPECT_EQ(test, t->reads - base_reads, (unsigned int)(DCPAVSERV_EDID_RETRIES + 2));
++
++	/* Hard -EIO failures stop probing after DCPAVSERV_EDID_RETRIES in one epoch. */
++	t->read_err = -EIO;
++	base_reads = t->reads;
++	for (i = 0; i < DCPAVSERV_EDID_RETRIES + 3; i++)
++		dcp_get_modes(&con->base);
++	KUNIT_EXPECT_EQ(test, t->reads - base_reads, (unsigned int)DCPAVSERV_EDID_RETRIES);
++
++	/* A new service epoch lifts the cap; exhausted -ENODATA probes also cap. */
++	av14_replace(t);
++	t->read_err = -ENODATA;
++	base_reads = t->reads;
++	for (i = 0; i < 2 * DCPAVSERV_EDID_RETRIES + 3; i++)
++		dcp_get_modes(&con->base);
++	KUNIT_EXPECT_EQ(test, t->reads - base_reads, (unsigned int)(2 * DCPAVSERV_EDID_RETRIES));
++	mutex_unlock(&drm->mode_config.mutex);
++
++	/* Crashed DCP stops dcp_get_modes() immediately without touching EDID. */
++	av14_replace(t);
++	WRITE_ONCE(t->dcp->crashed, true);
++	base_reads = t->reads;
++	mutex_lock(&drm->mode_config.mutex);
++	KUNIT_EXPECT_EQ(test, dcp_get_modes(&con->base), 0);
++	mutex_unlock(&drm->mode_config.mutex);
++	KUNIT_EXPECT_EQ(test, t->reads, base_reads);
++}
++
+ static struct kunit_case av14_cases[] = {
+ 	KUNIT_CASE(av14_open_once),
+ 	KUNIT_CASE(av14_open_refused),
+@@ -498,6 +614,8 @@ static struct kunit_case av14_cases[] = {
+ 	KUNIT_CASE(av14_old_close_work_vs_successor),
+ 	KUNIT_CASE(av14_open_vs_copy),
+ 	KUNIT_CASE(av14_detach),
++	KUNIT_CASE(av14_crashed_skips_edid_copy),
++	KUNIT_CASE(av14_edid_failure_cap),
+ 	{}
+ };
+ 
+diff --git a/drivers/gpu/drm/apple/epic/dpavservep.c b/drivers/gpu/drm/apple/epic/dpavservep.c
+index 8304875ca69c..8acdc681fc27 100644
+--- a/drivers/gpu/drm/apple/epic/dpavservep.c
++++ b/drivers/gpu/drm/apple/epic/dpavservep.c
+@@ -827,6 +827,30 @@ void dcpavserv_edid_retry_reset(struct apple_dcp *dcp)
+ {
+ 	lockdep_assert_held(&dcp->dcpavserv.lock);
+ 	dcp->dcpavserv.edid_retries = 0;
++	dcp->dcpavserv.edid_failures = 0;
++}
++
++bool dcpavserv_edid_failed(struct apple_dcp *dcp, u64 epoch)
++{
++	lockdep_assert_held(&dcp->dcpavserv.lock);
++	return dcp->dcpavserv.edid_fail_epoch == epoch &&
++	       dcp->dcpavserv.edid_failures >= DCPAVSERV_EDID_RETRIES;
++}
++
++void dcpavserv_edid_record_failure(struct apple_dcp *dcp, u64 epoch)
++{
++	lockdep_assert_held(&dcp->dcpavserv.lock);
++	if (dcp->dcpavserv.edid_fail_epoch != epoch) {
++		dcp->dcpavserv.edid_fail_epoch = epoch;
++		dcp->dcpavserv.edid_failures = 0;
++	}
++	if (dcp->dcpavserv.edid_failures < DCPAVSERV_EDID_RETRIES) {
++		dcp->dcpavserv.edid_failures++;
++		if (dcp->dcpavserv.edid_failures == DCPAVSERV_EDID_RETRIES)
++			dev_warn(dcp->dev,
++				 "EDID read failed %u times on this link; suppressing retries until the AV service restarts\n",
++				 dcp->dcpavserv.edid_failures);
++	}
+ }
+ 
+ const struct drm_edid *dcpavserv_copy_edid(struct apple_dcp *dcp, u64 generation,
+@@ -838,6 +862,9 @@ const struct drm_edid *dcpavserv_copy_edid(struct apple_dcp *dcp, u64 generation
+ 	bool open = false;
+ 	u64 gen = 0;
+ 
++	if (READ_ONCE(dcp->crashed))
++		return ERR_PTR(-ENODEV);
++
+ 	scoped_guard(mutex, &dcp->hpd_mutex) {
+ 		if (!dcpavserv_edid_current(dcp, generation))
+ 			return ERR_PTR(-ESTALE);
+diff --git a/drivers/gpu/drm/apple/epic/dpavservep.h b/drivers/gpu/drm/apple/epic/dpavservep.h
+index 088c5825b966..8e7ca01507f4 100644
+--- a/drivers/gpu/drm/apple/epic/dpavservep.h
++++ b/drivers/gpu/drm/apple/epic/dpavservep.h
+@@ -51,10 +51,14 @@ struct dcpavserv {
+ 	/*
+ 	 * An EDID read the firmware answered without data: probe again for
+ 	 * the instance edid_retry_epoch, a few times (dcpavserv_edid_retry()).
++	 * Hard failures (-EIO, etc.) are capped per service instance epoch
++	 * so repeated GETCONNECTOR probes cannot hammer a broken AV service.
+ 	 */
+ 	struct delayed_work edid_retry_wq;
+ 	u64 edid_retry_epoch;
+ 	unsigned int edid_retries;
++	u64 edid_fail_epoch;
++	unsigned int edid_failures;
+ };
+ 
+ /*
+@@ -85,5 +89,7 @@ void dpavservep_detach(struct apple_dcp *dcp);
+ int dcpavserv_edid_retry_init(struct apple_dcp *dcp);
+ bool dcpavserv_edid_retry(struct apple_dcp *dcp, u64 epoch);
+ void dcpavserv_edid_retry_reset(struct apple_dcp *dcp);
++bool dcpavserv_edid_failed(struct apple_dcp *dcp, u64 epoch);
++void dcpavserv_edid_record_failure(struct apple_dcp *dcp, u64 epoch);
+ 
+ #endif /* _DRM_APPLE_EPIC_DPAVSERV_H */
+diff --git a/drivers/gpu/drm/apple/hotplug-test.c b/drivers/gpu/drm/apple/hotplug-test.c
+index dec0a246af98..0f22ecc00d22 100644
+--- a/drivers/gpu/drm/apple/hotplug-test.c
++++ b/drivers/gpu/drm/apple/hotplug-test.c
+@@ -69,6 +69,10 @@ static const struct drm_client_funcs hotplug_observer_funcs = {
+ 	.hotplug = hotplug_observe,
+ };
+ 
++static void hotplug_vblank_noop(struct work_struct *work)
++{
++}
++
+ static void hotplug_cleanup(void *data)
+ {
+ 	struct hotplug_fixture *fixture = data;
+@@ -76,11 +80,14 @@ static void hotplug_cleanup(void *data)
+ 	mutex_lock(&fixture->drm->clientlist_mutex);
+ 	list_del_init(&fixture->observer.list);
+ 	mutex_unlock(&fixture->drm->clientlist_mutex);
++	cancel_delayed_work_sync(&fixture->dcp.iomfb.timeout);
++	cancel_work_sync(&fixture->dcp.vblank_wq);
+ 	cancel_work_sync(&fixture->connector.hotplug_wq);
+ 	cancel_work_sync(&fixture->connector.bl_sync_wq);
+ 	cancel_work_sync(&fixture->connector.bl_commit_wq);
+ 	apple_connector_invalidate_edid(&fixture->connector);
+ 	mutex_destroy(&fixture->connector.bl_lock);
++	mutex_destroy(&fixture->dcp.iomfb.lock);
+ }
+ 
+ static int hotplug_test_init(struct kunit *test)
+@@ -110,6 +117,10 @@ static int hotplug_test_init(struct kunit *test)
+ 	apple_connector_edid_init(&fixture->connector);
+ 	apple_connector_backlight_init(&fixture->connector);
+ 	INIT_WORK(&fixture->connector.hotplug_wq, dcp_hotplug);
++	INIT_WORK(&fixture->dcp.vblank_wq, hotplug_vblank_noop);
++	mutex_init(&fixture->dcp.iomfb.lock);
++	INIT_LIST_HEAD(&fixture->dcp.iomfb.pending);
++	INIT_DELAYED_WORK(&fixture->dcp.iomfb.timeout, iomfb_queue_timeout);
+ 	fixture->dcp.dev = dev;
+ 	fixture->dcp.connector = &fixture->connector;
+ 	fixture->dcp.nr_modes = 1;
+@@ -330,6 +341,121 @@ static void hotplug_disconnected_hpd_invalidates_inflight_modeset(struct kunit *
+ 	hotplug_expect_notification(test, connector_status_disconnected);
+ }
+ 
++static void hotplug_crashed_disconnects(struct kunit *test)
++{
++	struct hotplug_fixture *fixture = test->priv;
++	struct apple_connector *connector = &fixture->connector;
++
++	fixture->dcp.fixed_connector = connector;
++	fixture->dcp.fixed_connector_type = DRM_MODE_CONNECTOR_HDMIA;
++	fixture->dcp.crashed = true;
++	connector->base.status = connector_status_connected;
++	connector->connected = true;
++
++	KUNIT_EXPECT_FALSE(test, dcp_connector_connected(connector));
++	KUNIT_EXPECT_EQ(test, apple_connector_detect(&connector->base, false),
++			connector_status_disconnected);
++
++	dcp_hotplug(&connector->hotplug_wq);
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(connector->connected));
++	hotplug_expect_notification(test, connector_status_disconnected);
++	KUNIT_EXPECT_EQ(test, fixture->dcp.hotplug_retrains, 0U);
++}
++
++static void hotplug_timeout_external_disconnects(struct kunit *test)
++{
++	struct hotplug_fixture *fixture = test->priv;
++	struct apple_connector *connector = &fixture->connector;
++	struct apple_dcp *peer;
++
++	peer = kunit_kzalloc(test, sizeof(*peer), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, peer);
++	peer->dev = fixture->dcp.dev;
++
++	fixture->dcp.peer_reserved = peer;
++	fixture->dcp.peer_active = true;
++	peer->peer_owner = &fixture->dcp;
++	fixture->dcp.iomfb.active = (struct iomfb_transaction *)1;
++	fixture->dcp.iomfb.deadline = jiffies - 1;
++	connector->base.status = connector_status_connected;
++	connector->connected = true;
++	apple_connector_edid_set_live(connector, true);
++
++	iomfb_queue_timeout(&fixture->dcp.iomfb.timeout.work);
++	flush_work(&connector->hotplug_wq);
++	flush_work(&fixture->dcp.vblank_wq);
++
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fixture->dcp.crashed));
++	KUNIT_EXPECT_FALSE(test, fixture->dcp.peer_unbinding);
++	KUNIT_EXPECT_NULL(test, fixture->dcp.peer_reserved);
++	KUNIT_EXPECT_FALSE(test, fixture->dcp.peer_active);
++	KUNIT_EXPECT_NULL(test, peer->peer_owner);
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(connector->connected));
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(connector->edid_live));
++	hotplug_expect_notification(test, connector_status_disconnected);
++}
++
++static void hotplug_timeout_quiescing_skips_disconnect(struct kunit *test)
++{
++	struct hotplug_fixture *fixture = test->priv;
++	struct apple_connector *connector = &fixture->connector;
++	struct apple_dcp *peer;
++
++	peer = kunit_kzalloc(test, sizeof(*peer), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, peer);
++	peer->dev = fixture->dcp.dev;
++
++	fixture->dcp.quiescing = true;
++	fixture->dcp.peer_reserved = peer;
++	peer->peer_owner = &fixture->dcp;
++	fixture->dcp.iomfb.active = (struct iomfb_transaction *)1;
++	fixture->dcp.iomfb.deadline = jiffies - 1;
++	connector->base.status = connector_status_connected;
++	connector->connected = true;
++
++	iomfb_queue_timeout(&fixture->dcp.iomfb.timeout.work);
++	flush_work(&connector->hotplug_wq);
++	flush_work(&fixture->dcp.vblank_wq);
++
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fixture->dcp.crashed));
++	KUNIT_EXPECT_PTR_EQ(test, fixture->dcp.peer_reserved, peer);
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(connector->connected));
++	KUNIT_EXPECT_EQ(test, fixture->notifications, 0U);
++}
++
++static void hotplug_timeout_panel_recovers_after_restart(struct kunit *test)
++{
++	struct hotplug_fixture *fixture = test->priv;
++	struct apple_connector *connector = &fixture->connector;
++
++	fixture->dcp.main_display = true;
++	fixture->dcp.iomfb.active = (struct iomfb_transaction *)1;
++	fixture->dcp.iomfb.deadline = jiffies - 1;
++	connector->base.status = connector_status_connected;
++	connector->connected = true;
++
++	iomfb_queue_timeout(&fixture->dcp.iomfb.timeout.work);
++	flush_work(&connector->hotplug_wq);
++	flush_work(&fixture->dcp.vblank_wq);
++
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(fixture->dcp.crashed));
++	KUNIT_EXPECT_FALSE(test, fixture->dcp.peer_unbinding);
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(connector->connected));
++	KUNIT_EXPECT_FALSE(test, dcp_connector_connected(connector));
++	hotplug_expect_notification(test, connector_status_disconnected);
++
++	/* After deep-sleep firmware restart, the internal panel comes back. */
++	dcp_s2r_restart_done(&fixture->dcp, 0);
++	flush_work(&connector->hotplug_wq);
++
++	KUNIT_EXPECT_FALSE(test, READ_ONCE(fixture->dcp.crashed));
++	KUNIT_EXPECT_TRUE(test, READ_ONCE(connector->connected));
++	KUNIT_EXPECT_TRUE(test, dcp_connector_connected(connector));
++	KUNIT_EXPECT_EQ(test, fixture->connector.base.status, connector_status_connected);
++	KUNIT_EXPECT_EQ(test, fixture->observed_status, connector_status_connected);
++	KUNIT_EXPECT_EQ(test, fixture->notifications, 2U);
++}
++
+ static struct kunit_case hotplug_test_cases[] = {
+ 	KUNIT_CASE(hotplug_route_failure_notify),
+ 	KUNIT_CASE(hotplug_coalesced_ready),
+@@ -337,6 +463,10 @@ static struct kunit_case hotplug_test_cases[] = {
+ 	KUNIT_CASE(hotplug_disconnected),
+ 	KUNIT_CASE(hotplug_disconnected_hpd_invalidates_mode),
+ 	KUNIT_CASE(hotplug_disconnected_hpd_invalidates_inflight_modeset),
++	KUNIT_CASE(hotplug_crashed_disconnects),
++	KUNIT_CASE(hotplug_timeout_external_disconnects),
++	KUNIT_CASE(hotplug_timeout_quiescing_skips_disconnect),
++	KUNIT_CASE(hotplug_timeout_panel_recovers_after_restart),
+ 	KUNIT_CASE(hotplug_retrain),
+ 	KUNIT_CASE(hotplug_hdmi_before_modeset),
+ 	KUNIT_CASE(hotplug_unrouted),
+diff --git a/drivers/gpu/drm/apple/iomfb.c b/drivers/gpu/drm/apple/iomfb.c
+index 585cd19b7c88..f6c820cc48a3 100644
+--- a/drivers/gpu/drm/apple/iomfb.c
++++ b/drivers/gpu/drm/apple/iomfb.c
+@@ -709,16 +709,18 @@ static void iomfb_queue_work(struct work_struct *work)
+ 	mutex_unlock(&dcp->iomfb.lock);
+ }
+ 
+-static void iomfb_queue_timeout(struct work_struct *work)
++VISIBLE_IF_KUNIT void iomfb_queue_timeout(struct work_struct *work)
+ {
+ 	struct apple_dcp *dcp = container_of(to_delayed_work(work),
+ 					  struct apple_dcp, iomfb.timeout);
++	bool timed_out = false;
+ 
+ 	mutex_lock(&dcp->iomfb.lock);
+ 	if (dcp->iomfb.active && time_before(jiffies, dcp->iomfb.deadline)) {
+ 		mod_delayed_work(system_dfl_wq, &dcp->iomfb.timeout,
+ 				 dcp->iomfb.deadline - jiffies);
+ 	} else if (dcp->iomfb.active) {
++		timed_out = true;
+ 		WRITE_ONCE(dcp->crashed, true);
+ 		dev_err(dcp->dev,
+ 			"IOMFB transaction timed out: cmd=%u oob=%u present=%u accepted=%u swap=%u\n",
+@@ -737,6 +739,18 @@ static void iomfb_queue_timeout(struct work_struct *work)
+ 		schedule_work(&dcp->vblank_wq);
+ 	}
+ 	mutex_unlock(&dcp->iomfb.lock);
++
++	if (timed_out && !READ_ONCE(dcp->quiescing)) {
++		struct apple_connector *con = READ_ONCE(dcp->connector);
++
++		dcp_peer_drop(dcp);
++		if (con) {
++			if (!dcp->main_display)
++				WRITE_ONCE(con->connected, 0);
++			apple_connector_edid_set_live(con, false);
++			dcp_queue_hotplug(con);
++		}
++	}
+ }
+ 
+ /*
+@@ -3692,6 +3706,15 @@ bool dcp_connector_connected(struct apple_connector *connector)
+ 	struct platform_device *pdev = READ_ONCE(connector->dcp);
+ 	struct apple_dcp *dcp = pdev ? platform_get_drvdata(pdev) : NULL;
+ 
++	/*
++	 * A crashed DCP refuses every mode set (dcp_crtc_mode_fixup()):
++	 * reporting its connector connected leaves multi-output atomic
++	 * compositors failing every commit with -EINVAL across healthy
++	 * displays as well.
++	 */
++	if (dcp && READ_ONCE(dcp->crashed))
++		return false;
++
+ 	if (!dcp || !dcp_announce_gated(dcp, connector)) {
+ 		/*
+ 		 * A display behind a Thunderbolt tunnel whose catalog has no
+@@ -4100,6 +4123,16 @@ void dcp_hotplug(struct work_struct *work)
+ 		dcp_hdcp_link_changed(dcp);
+ 	}
+ 
++	if (READ_ONCE(dcp->crashed)) {
++		if (!dcp->main_display)
++			WRITE_ONCE(connector->connected, false);
++		scoped_guard(mutex, &connector->base.dev->mode_config.mutex)
++			dcp_clear_connector_edid(connector);
++		connected = false;
++		gated = false;
++		goto notify;
++	}
++
+ 	scoped_guard(mutex, &connector->base.dev->mode_config.mutex) {
+ 		if (READ_ONCE(connector->dcp) == pdev)
+ 			dcp_update_connector_dimensions(dcp, &connector->base);
+@@ -5074,6 +5107,10 @@ int dcp_get_modes(struct drm_connector *connector)
+ 		return 0;
+ 	}
+ 	dcp = platform_get_drvdata(pdev);
++	if (READ_ONCE(dcp->crashed)) {
++		dcp_clear_connector_edid(apple_connector);
++		return 0;
++	}
+ 	fw27_panel = dcp->fw_compat == DCP_FIRMWARE_V_27_0 && dcp_has_panel(dcp);
+ 	if (iomfb_is_m4(dcp)) {
+ 		struct drm_display_mode fixed, free;
+@@ -5154,6 +5191,7 @@ int dcp_get_modes(struct drm_connector *connector)
+ 
+ 	/* Internal H17P still has no supported EDID command transport. */
+ 	if (nr_modes && !apple_connector->drm_edid &&
++	    !dcpavserv_edid_failed(dcp, dcp->dcpavserv.epoch) &&
+ 	    (!dcp_is_ext26(dcp) || !dcp->ext26_edid_tried ||
+ 	     dcp->ext26_edid_generation != edid_generation) &&
+ 	    (dcp->fw_compat != DCP_FIRMWARE_H17P ||
+@@ -5219,6 +5257,14 @@ int dcp_get_modes(struct drm_connector *connector)
+ 				if (dpavserv_edid_retryable(PTR_ERR(edid)))
+ 					missing_edid_exhausted = true;
+ 				dev_warn(dcp->dev, "copy_edid failed: %pe\n", edid);
++				/*
++				 * The outer IS_ERR_OR_NULL(edid) also catches
++				 * NULL (no EDID returned without an error);
++				 * cap hard errors and exhausted -ENODATA
++				 * probes, but not transient -ESTALE races.
++				 */
++				if (IS_ERR(edid) && PTR_ERR(edid) != -ESTALE)
++					dcpavserv_edid_record_failure(dcp, service_epoch);
+ 			}
+ 		} else {
+ 			dcpavserv_edid_retry_reset(dcp);
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py b/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
+index 6599b95fe218..48b7ceac5834 100644
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
+@@ -108,7 +108,7 @@ def function(file,signature):
+     bool dptx_tunnel;
+     void *dev;int fw_compat;struct apple_dcp_afkep *dcpavservep,*dptxep;struct apple_connector *connector;
+     void *desktop;
+-    bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;u64 typec_generation;unsigned int nr_modes;
++    bool external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;u64 typec_generation;unsigned int nr_modes;
+     struct { int iomfb_method_profile,firmware_compat; bool fw_14_7_endpoints,afk_announced_names,afk_name_fallback; unsigned int num_dptx_ports; unsigned char dptx_endpoint; } hw; bool ext_dead,external_native;
+     struct { bool lock,enabled;u64 epoch;int enable_completion;struct apple_epic_service *service,*opened;
+              u64 opened_epoch,close_gen,terminated_epoch,close_epoch;bool opening,late_notify;struct work_struct close_wq; } dcpavserv;
+@@ -1571,6 +1571,8 @@ def missing_edid_hpd_retry(root):
+     struct delayed_work edid_retry_wq;
+     u64 edid_retry_epoch;
+     unsigned int edid_retries;
++    u64 edid_failure_epoch;
++    unsigned int edid_failures;
+ };
+ struct dcp_announce { bool stopped; };
+ struct dcp_desktop { bool ext_pipe_off; };
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/rate.py b/tools/testing/selftests/drivers/gpu/apple-dcp/rate.py
+index 47a1070ddd39..d46cf010874a 100644
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/rate.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/rate.py
+@@ -713,7 +713,7 @@ def case(value, automatic=True, internal=False, external=True, admitted=True):
+     struct dptx_port dptxport[1];
+     struct apple_connector *connector;
+     void *dev, *phy, *active_typec_route;
+-    bool dptx_tunnel, usb4, typec_cable_connected, quiescing, hpd_mutex;
++    bool dptx_tunnel, usb4, typec_cable_connected, quiescing, crashed, hpd_mutex;
+     u64 typec_generation; unsigned int nr_modes;
+     /* No notched panel here: the notch-free twins are the panel tests'. */
+     unsigned int nr_notch_twins; u32 notch_rows, notch_panel_rows; u8 notch_policy; bool notch_owned, notch_free_offered;
+@@ -978,6 +978,8 @@ def publication(root):
+ ''' + block((base/'epic/dpavserv-edid.h').read_text(), 'static inline bool dpavserv_edid_retryable(') + r'''
+ static bool dcpavserv_edid_retry(struct apple_dcp *d,u64 e) { (void)d;(void)e;assert(0);return false; }
+ static void dcpavserv_edid_retry_reset(struct apple_dcp *d) { assert(d->dcpavserv.lock); }
++static bool dcpavserv_edid_failed(struct apple_dcp *d,u64 e) { assert(d->dcpavserv.lock);(void)e;return false; }
++static void dcpavserv_edid_record_failure(struct apple_dcp *d,u64 e) { assert(d->dcpavserv.lock);(void)e; }
+ static void dpavservep_detach(struct apple_dcp *d);
+ static struct apple_dcp *probing;
+ static struct drm_edid transport_edid;
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/recovery.py b/tools/testing/selftests/drivers/gpu/apple-dcp/recovery.py
+index db087d6b0be7..1320cca720c4 100644
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/recovery.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/recovery.py
+@@ -56,7 +56,7 @@ def extract(text,signature):
+     unit=unit.replace('bool lock,stopping;',
+                       'bool lock,'+tx_lock+'stopping,tx_paused,rx_paused,rx_failed;unsigned int tx_active;')
+     unit=unit.replace('bool dcpext;',
+-                      'bool dcpext,afk_tx_lock,afk_tx_closed,afk_rx_failed,crashed;')
++                      'bool dcpext,afk_tx_lock,afk_tx_closed,afk_rx_failed;')
+     unit=unit.replace('static unsigned int dma_frees,opens;',r'''
+     static unsigned int dma_frees,opens;
+     #define ESHUTDOWN 108
+@@ -272,15 +272,15 @@ def extract(text,signature):
+         cleanup();printf("PASS actual production sender/receive: %s\n",argv[1]);
+     }
+     '''
+-    unit=unit.replace('bool hpd_mutex,quiescing,typec_cable_connected;',
+-                      'bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;')
++    unit=unit.replace('bool hpd_mutex,quiescing,crashed,typec_cable_connected;',
++                      'bool external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;')
+     if 'afk_reply_size_valid(' in sender:
+         # The legacy reply-length path checks its size with the real helper; the
+         # T6030 dcpext (dcp->external) timeout diagnostic never runs for H17P.
+         unit=unit.replace('struct apple_dcp_afkep { u8 *command_tags;',
+                           'struct apple_dcp_afkep { struct { bool ready;u32 *rptr,*wptr; } txbfr,rxbfr;u8 *command_tags;',1)
+-        unit=unit.replace('bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;',
+-                          'bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;bool external;void *rtk;',1)
++        unit=unit.replace('bool external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;',
++                          'bool external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;bool external;void *rtk;',1)
+         sender='''#include "afk_reply.h"
+     #define U32_MAX UINT32_MAX
+     #ifndef EOVERFLOW
+@@ -370,8 +370,8 @@ def run(name,text,cases):
+     queued=queued.replace('struct apple_dcp_afkep { u8 *command_tags;bool lock,'+tx_lock+'stopping,tx_paused,rx_paused,rx_failed;unsigned int tx_active;',
+                           'typedef u32 __le32;\n'+extract(afh,'struct afk_ringbuffer {')+';\n'
+                           'struct apple_dcp_afkep { u8 *command_tags;int started,stopped;struct afk_ringbuffer txbfr,rxbfr;void *debugfs_entry;bool lock,stopping,tx_paused,rx_paused,rx_failed;unsigned int tx_active;u32 rx_head,rx_count,rx_admitted;')
+-    queued=queued.replace('bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;',
+-                          'bool retain_dma,external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;')
++    queued=queued.replace('bool external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;',
++                          'bool retain_dma,external_physically_absent,hpd_mutex,quiescing,crashed,typec_cable_connected;')
+     queued=queued.replace('static void run_retries(void) { assert(!ep.lock);if(ep.service_work.pending) { ep.service_work.pending=false;afk_service_worker(&ep.service_work); } }',
+                           'static void run_retries(void) { assert(!ep.lock);while(fifo_head) run_one_work(); }')
+     queued=queued.replace('    if(type==EPIC_TYPE_COMMAND) {',
+
